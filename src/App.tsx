@@ -15,9 +15,10 @@ import {
 } from 'lucide-react';
 import { DiffView } from './components/DiffView';
 import { ModelControlBar } from './components/ModelControlBar';
+import { clearModelCache, detectCachedModels } from './core/cache';
 import { RedactionEngineManager } from './core/engineManager';
 import { detectHardwareCapabilities } from './core/hardware';
-import { DEFAULT_MODEL_ID, getModelPresetById } from './core/models';
+import { DEFAULT_MODEL_ID, MODEL_PRESETS, getModelPresetById } from './core/models';
 import { PROMPT_PRESETS, SAMPLE_CASES } from './core/prompt';
 import type {
   HardwareCapabilities,
@@ -26,15 +27,60 @@ import type {
   RewriteMetrics,
 } from './core/types';
 
+const STORAGE_MODEL_KEY = 'local-ai-redactor:modelId';
+const STORAGE_MIRROR_KEY = 'local-ai-redactor:mirror';
+const STORAGE_THINKING_KEY = 'local-ai-redactor:thinking';
+
+function readStoredModelId(): string {
+  try {
+    const saved = localStorage.getItem(STORAGE_MODEL_KEY);
+    if (saved && MODEL_PRESETS.some((m) => m.id === saved)) {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_MODEL_ID;
+}
+
+function readStoredMirror(): MirrorMode {
+  try {
+    const saved = localStorage.getItem(STORAGE_MIRROR_KEY);
+    if (saved === 'huggingface' || saved === 'hf-mirror') return saved;
+  } catch {
+    // ignore
+  }
+  return 'huggingface';
+}
+
+function readStoredThinking(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_THINKING_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const managerRef = useRef<RedactionEngineManager | null>(null);
   if (!managerRef.current) {
     managerRef.current = new RedactionEngineManager();
   }
 
+  const hadSavedModelRef = useRef<boolean>(
+    (() => {
+      try {
+        return Boolean(localStorage.getItem(STORAGE_MODEL_KEY));
+      } catch {
+        return false;
+      }
+    })(),
+  );
+
   const [capabilities, setCapabilities] = useState<HardwareCapabilities | null>(null);
-  const [selectedModelId, setSelectedModelId] = useState<string>(DEFAULT_MODEL_ID);
-  const [mirror, setMirror] = useState<MirrorMode>('huggingface');
+  const [selectedModelId, setSelectedModelId] = useState<string>(readStoredModelId);
+  const [mirror, setMirror] = useState<MirrorMode>(readStoredMirror);
+  const [cachedModelIds, setCachedModelIds] = useState<Set<string>>(() => new Set());
   const [loadProgress, setLoadProgress] = useState<LoadProgress>({
     stage: 'idle',
     progress: 0,
@@ -51,7 +97,7 @@ export default function App() {
   const [temperature, setTemperature] = useState<number>(0.1);
   const [enableChunking, setEnableChunking] = useState<boolean>(true);
   const [chunkSize, setChunkSize] = useState<number>(800);
-  const [enableThinking, setEnableThinking] = useState<boolean>(false);
+  const [enableThinking, setEnableThinking] = useState<boolean>(readStoredThinking);
 
   // Output state
   const [outputText, setOutputText] = useState<string>('');
@@ -67,12 +113,60 @@ export default function App() {
   const currentSignature = `${selectedPreset.id}|${mirror}`;
   const isCurrentModelReady = loadedSignature === currentSignature;
 
+  const refreshCacheStatus = useCallback(async (targetMirror: MirrorMode) => {
+    const cached = await detectCachedModels(targetMirror);
+    setCachedModelIds(cached);
+    return cached;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void refreshCacheStatus(mirror).then((cached) => {
+      if (!active) return;
+      // If user had no saved preference before this visit, auto-pick an already-cached model
+      if (!hadSavedModelRef.current && !cached.has(selectedModelId) && cached.size > 0) {
+        const firstCached = MODEL_PRESETS.find((m) => cached.has(m.id));
+        if (firstCached) {
+          hadSavedModelRef.current = true;
+          setSelectedModelId(firstCached.id);
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [mirror, refreshCacheStatus, selectedModelId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_MODEL_KEY, selectedModelId);
+    } catch {
+      // ignore
+    }
+  }, [selectedModelId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_MIRROR_KEY, mirror);
+    } catch {
+      // ignore
+    }
+  }, [mirror]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_THINKING_KEY, String(enableThinking));
+    } catch {
+      // ignore
+    }
+  }, [enableThinking]);
+
   useEffect(() => {
     let active = true;
     detectHardwareCapabilities().then((caps) => {
       if (!active) return;
       setCapabilities(caps);
-      // Auto-select ONNX WASM-compatible model if WebGPU is unavailable
+      // Only auto-fallback if no saved WebGPU model preference
       if (!caps.hasWebGPU) {
         if (caps.chromeBuiltInAI === 'available') {
           setSelectedModelId('chrome-gemini-nano');
@@ -107,6 +201,7 @@ export default function App() {
         setLoadProgress(progress);
       });
       setLoadedSignature(currentSignature);
+      void refreshCacheStatus(mirror);
       return true;
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -133,10 +228,25 @@ export default function App() {
     setLoadProgress({
       stage: 'idle',
       progress: 0,
-      text: '已取消模型下载',
+      text: '已取消模型加载',
     });
     void managerRef.current?.cancelLoad();
   }, []);
+
+  const handleClearCache = useCallback(async () => {
+    if (isRunning) return;
+    if (loadedSignature === currentSignature) {
+      await managerRef.current?.disposeAll();
+      setLoadedSignature(null);
+    }
+    await clearModelCache(selectedPreset);
+    await refreshCacheStatus(mirror);
+    setLoadProgress({
+      stage: 'idle',
+      progress: 0,
+      text: `已清理 ${selectedPreset.name} 的本地缓存`,
+    });
+  }, [isRunning, loadedSignature, currentSignature, selectedPreset, mirror, refreshCacheStatus]);
 
   const handleRunRewrite = useCallback(async (overrideThinking?: boolean) => {
     const manager = managerRef.current;
@@ -281,8 +391,10 @@ export default function App() {
           onChangeMirror={setMirror}
           loadProgress={loadProgress}
           isCurrentModelReady={isCurrentModelReady}
+          cachedModelIds={cachedModelIds}
           onLoadModel={() => void handleLoadModel()}
           onCancelLoad={handleCancelLoad}
+          onClearCache={() => void handleClearCache()}
           capabilities={capabilities}
           disabled={isRunning}
         />
@@ -477,7 +589,11 @@ export default function App() {
                   ) : (
                     <>
                       <Play className="h-4 w-4 fill-current" />
-                      {isCurrentModelReady ? '开始本地脱敏改写' : '加载模型并开始脱敏'}
+                      {isCurrentModelReady
+                        ? '开始本地脱敏改写'
+                        : cachedModelIds.has(selectedPreset.id)
+                          ? '从本地缓存载入并开始脱敏'
+                          : '下载模型并开始脱敏'}
                     </>
                   )}
                 </button>

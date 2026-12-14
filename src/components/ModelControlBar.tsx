@@ -5,8 +5,10 @@ import {
   Cpu,
   Download,
   Globe,
+  HardDrive,
   Loader2,
   Sparkles,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import { MODEL_PRESETS } from '../core/models';
@@ -24,8 +26,10 @@ interface ModelControlBarProps {
   onChangeMirror: (mirror: MirrorMode) => void;
   loadProgress: LoadProgress;
   isCurrentModelReady: boolean;
+  cachedModelIds: Set<string>;
   onLoadModel: () => void;
   onCancelLoad: () => void;
+  onClearCache: () => void;
   capabilities: HardwareCapabilities | null;
   disabled?: boolean;
 }
@@ -37,12 +41,18 @@ export function ModelControlBar({
   onChangeMirror,
   loadProgress,
   isCurrentModelReady,
+  cachedModelIds,
   onLoadModel,
   onCancelLoad,
+  onClearCache,
   capabilities,
   disabled,
 }: ModelControlBarProps) {
   const isLoading = loadProgress.stage === 'loading';
+  const isSelectedCached = cachedModelIds.has(selectedPreset.id);
+  const isReadingFromCache =
+    isLoading &&
+    (loadProgress.text.toLowerCase().includes('from cache') || isSelectedCached);
   const needsWebGPUWarning =
     selectedPreset.engine === 'webllm' && capabilities && !capabilities.hasWebGPU;
 
@@ -62,7 +72,6 @@ export function ModelControlBar({
     return () => window.clearInterval(timer);
   }, [isLoading]);
 
-  // Reset stall counter whenever progress value or status text changes
   useEffect(() => {
     if (isLoading) {
       setStalledSec(0);
@@ -80,7 +89,7 @@ export function ModelControlBar({
               className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-400"
             >
               <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-              本地推理模型（首次下载自动缓存至浏览器）
+              本地推理模型（自动记忆上次选择，下载后缓存于浏览器本地）
             </label>
             <select
               id="model-select"
@@ -89,11 +98,15 @@ export function ModelControlBar({
               disabled={disabled || isLoading}
               className="w-full rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
             >
-              {MODEL_PRESETS.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.name} ({preset.sizeLabel} · {preset.badge})
-                </option>
-              ))}
+              {MODEL_PRESETS.map((preset) => {
+                const cachedTag = cachedModelIds.has(preset.id) ? '✓ 已缓存 · ' : '';
+                return (
+                  <option key={preset.id} value={preset.id}>
+                    {cachedTag}
+                    {preset.name} ({preset.sizeLabel} · {preset.badge})
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -120,8 +133,8 @@ export function ModelControlBar({
           )}
         </div>
 
-        {/* Right: Hardware badge + Load / Cancel buttons */}
-        <div className="flex flex-wrap items-center gap-2.5 lg:self-end">
+        {/* Right: Hardware badge + Load / Cancel / Clear buttons */}
+        <div className="flex flex-wrap items-center gap-2 lg:self-end">
           {capabilities && (
             <div
               title={capabilities.gpuDescription ?? '未检测到 WebGPU'}
@@ -132,7 +145,7 @@ export function ModelControlBar({
               }`}
             >
               <Cpu className="h-3.5 w-3.5" />
-              {capabilities.hasWebGPU ? 'WebGPU 可用' : '无 WebGPU (建议 ONNX 兜底)'}
+              {capabilities.hasWebGPU ? 'WebGPU 可用' : '无 WebGPU'}
             </div>
           )}
 
@@ -140,7 +153,8 @@ export function ModelControlBar({
             <div className="inline-flex items-center gap-2">
               <span className="inline-flex items-center gap-2 rounded-xl bg-indigo-500/15 px-3.5 py-2 text-sm font-medium text-indigo-200 ring-1 ring-indigo-500/30">
                 <Loader2 className="h-4 w-4 animate-spin" />
-                加载中 {Math.round(loadProgress.progress * 100)}%
+                {isReadingFromCache ? '从缓存载入显存' : '下载中'}{' '}
+                {Math.round(loadProgress.progress * 100)}%
                 <span className="font-mono text-xs text-indigo-300/80">
                   ({elapsedSec}s)
                 </span>
@@ -151,43 +165,70 @@ export function ModelControlBar({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600/90 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-rose-500 active:scale-[0.99]"
               >
                 <XCircle className="h-4 w-4" />
-                取消下载
+                取消
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={onLoadModel}
-              disabled={disabled || isCurrentModelReady}
-              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
-                isCurrentModelReady
-                  ? 'cursor-default bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
-                  : 'bg-indigo-600 text-white hover:bg-indigo-500 active:scale-[0.99] disabled:opacity-50'
-              }`}
-            >
-              {isCurrentModelReady ? (
-                <>
-                  <CheckCircle2 className="h-4 w-4" />
-                  模型已就绪
-                </>
-              ) : (
-                <>
-                  <Download className="h-4 w-4" />
-                  预加载模型
-                </>
+            <div className="inline-flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onLoadModel}
+                disabled={disabled || isCurrentModelReady}
+                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
+                  isCurrentModelReady
+                    ? 'cursor-default bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+                    : isSelectedCached
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-500 active:scale-[0.99] disabled:opacity-50'
+                      : 'bg-indigo-600 text-white hover:bg-indigo-500 active:scale-[0.99] disabled:opacity-50'
+                }`}
+              >
+                {isCurrentModelReady ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" />
+                    显存已就绪
+                  </>
+                ) : isSelectedCached ? (
+                  <>
+                    <HardDrive className="h-4 w-4" />
+                    从本地缓存载入
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-4 w-4" />
+                    下载并加载模型
+                  </>
+                )}
+              </button>
+
+              {isSelectedCached && selectedPreset.engine !== 'chrome-ai' && (
+                <button
+                  type="button"
+                  onClick={onClearCache}
+                  disabled={disabled}
+                  title="清理当前模型的本地浏览器缓存"
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-700/80 bg-slate-950 px-2.5 py-2 text-xs text-slate-400 transition hover:border-rose-500/50 hover:text-rose-300 disabled:opacity-40"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
               )}
-            </button>
+            </div>
           )}
         </div>
       </div>
 
-      {/* Model description row */}
+      {/* Model description + cache status row */}
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
         <p>
           <span className="font-medium text-slate-300">{selectedPreset.vramLabel}</span>
           {' · '}
           {selectedPreset.description}
         </p>
+        {isSelectedCached && !isCurrentModelReady && !isLoading && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] text-emerald-300 ring-1 ring-emerald-500/20">
+            <HardDrive className="h-3 w-3" />
+            本地已有缓存（免重新下载，刷新后仅需数秒读入显存）
+          </span>
+        )}
       </div>
 
       {/* WebGPU compatibility warning */}
@@ -223,11 +264,11 @@ export function ModelControlBar({
                 {loadProgress.text}
               </p>
 
-              {stalledSec >= 15 && (
+              {stalledSec >= 15 && !isReadingFromCache && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                   <span className="flex items-center gap-1.5">
                     <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-                    已 {stalledSec} 秒无进度更新，可能是当前网络访问模型源受阻（或正在下载较大分片）。可随时点击右侧“取消下载”后切换下载源或更小模型（如 276MB 的 Qwen2.5-0.5B）。
+                    已 {stalledSec} 秒无进度更新，可能是当前网络访问模型源受阻（或正在下载较大分片）。可随时点击右侧“取消”后切换下载源或更小模型（如 276MB 的 Qwen2.5-0.5B）。
                   </span>
                   {mirror === 'huggingface' && selectedPreset.engine !== 'chrome-ai' && (
                     <button
