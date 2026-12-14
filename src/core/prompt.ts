@@ -6,8 +6,31 @@ export interface ChatMessage {
 }
 
 /**
+ * Visible default system prompt pre-filled in the UI (100% editable by the user).
+ */
+export const DEFAULT_SYSTEM_PROMPT = `你是一个精准的文本脱敏改写工具。
+请严格按照用户的脱敏要求改写原文：
+1. 只替换脱敏要求明确指出的敏感内容；未要求脱敏的内容（包括其他信息、字段前缀词如“手机：”“邮箱：”）必须原样保留，严禁多改或漏改。
+2. 替换方式优先遵循用户要求；若未指定格式，统一替换为 [已脱敏]。
+3. 完整保留原文的段落、换行、标点和代码缩进。
+4. 只输出脱敏后的最终文本，不要输出任何开场白、说明或多余解释。
+
+示范1：
+要求：只隐藏手机号
+原文：联系人周明（手机：13600001111，邮箱：zhou@test.cn），报价 50 万元。
+输出：联系人周明（手机：[已脱敏]，邮箱：zhou@test.cn），报价 50 万元。
+
+示范2：
+要求：隐藏公司名、人名和金额，用 [类型] 替换
+原文：赵总您好，蓝海科技报价 85 万元，支持 Docker 部署，电话 13511112222。
+输出：[人名]您好，[公司]报价 [金额]，支持 Docker 部署，电话 13511112222。`;
+
+export const DEFAULT_INSTRUCTION =
+  '隐藏所有公司名、人名、手机号、邮箱、项目代号和金额，用 [类型] 替换；保留产品架构需求和交付时间要求。';
+
+/**
  * Builds the exact messages sent to the model strictly from user-visible inputs.
- * Zero hidden rules, zero preset prompts, zero hidden few-shot turns, zero wrappers.
+ * Zero hidden rules, zero hidden few-shot turns, zero hidden wrappers.
  */
 export function buildMessages(
   systemPrompt: string,
@@ -23,7 +46,7 @@ export function buildMessages(
 
   const trimmedInstruction = instruction.trim();
   const userContent = trimmedInstruction
-    ? `${trimmedInstruction}\n\n${text}`
+    ? `要求：${trimmedInstruction}\n原文：${text}\n输出：`
     : text;
 
   messages.push({ role: 'user', content: userContent });

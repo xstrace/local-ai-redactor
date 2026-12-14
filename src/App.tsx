@@ -11,6 +11,7 @@ import {
   Lock,
   MessageSquareText,
   Play,
+  RotateCcw,
   SlidersHorizontal,
   Square,
   Wand2,
@@ -20,7 +21,12 @@ import { ModelControlBar } from './components/ModelControlBar';
 import { clearModelCache, isModelCached } from './core/cache';
 import { detectHardwareCapabilities } from './core/hardware';
 import { QWEN_MODEL } from './core/models';
-import { SAMPLE_CASES, buildMessages } from './core/prompt';
+import {
+  DEFAULT_INSTRUCTION,
+  DEFAULT_SYSTEM_PROMPT,
+  SAMPLE_CASES,
+  buildMessages,
+} from './core/prompt';
 import { WebLLMRedactorEngine } from './core/providers/webllm';
 import type {
   HardwareCapabilities,
@@ -30,20 +36,21 @@ import type {
 } from './core/types';
 
 const STORAGE_MIRROR_KEY = 'local-ai-redactor:mirror';
-const STORAGE_THINKING_KEY = 'local-ai-redactor:thinking';
-const STORAGE_SYSTEM_PROMPT_KEY = 'local-ai-redactor:systemPrompt';
-const STORAGE_INSTRUCTION_KEY = 'local-ai-redactor:instruction';
+const STORAGE_THINKING_KEY = 'local-ai-redactor:v2:thinking';
+const STORAGE_SYSTEM_PROMPT_KEY = 'local-ai-redactor:v2:systemPrompt';
+const STORAGE_INSTRUCTION_KEY = 'local-ai-redactor:v2:instruction';
 
-function readStorage(key: string, fallback = ''): string {
+function readStorage(key: string, fallback: string): string {
   try {
-    return localStorage.getItem(key) ?? fallback;
+    const val = localStorage.getItem(key);
+    return val !== null ? val : fallback;
   } catch {
     return fallback;
   }
 }
 
 function readStoredMirror(): MirrorMode {
-  const saved = readStorage(STORAGE_MIRROR_KEY);
+  const saved = readStorage(STORAGE_MIRROR_KEY, 'huggingface');
   return saved === 'hf-mirror' ? 'hf-mirror' : 'huggingface';
 }
 
@@ -63,12 +70,12 @@ export default function App() {
   });
   const [loadedMirror, setLoadedMirror] = useState<MirrorMode | null>(null);
 
-  // All prompts are 100% user-controlled & visible (zero hidden presets)
+  // All prompts are 100% user-controlled & visible on screen (pre-filled with tuned editable defaults)
   const [systemPrompt, setSystemPrompt] = useState<string>(() =>
-    readStorage(STORAGE_SYSTEM_PROMPT_KEY, ''),
+    readStorage(STORAGE_SYSTEM_PROMPT_KEY, DEFAULT_SYSTEM_PROMPT),
   );
   const [instruction, setInstruction] = useState<string>(() =>
-    readStorage(STORAGE_INSTRUCTION_KEY, ''),
+    readStorage(STORAGE_INSTRUCTION_KEY, DEFAULT_INSTRUCTION),
   );
   const [sourceText, setSourceText] = useState<string>(SAMPLE_CASES[0].text);
 
@@ -79,7 +86,7 @@ export default function App() {
   const [enableChunking, setEnableChunking] = useState<boolean>(true);
   const [chunkSize, setChunkSize] = useState<number>(800);
   const [enableThinking, setEnableThinking] = useState<boolean>(
-    () => readStorage(STORAGE_THINKING_KEY) === 'true',
+    () => readStorage(STORAGE_THINKING_KEY, 'true') !== 'false',
   );
 
   // Output state
@@ -363,7 +370,7 @@ export default function App() {
         <main className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           {/* LEFT: Visible System Prompt + User Prompt + Source Text */}
           <div className="flex flex-col gap-4 rounded-2xl border border-slate-800/90 bg-slate-900/60 p-4 shadow-lg shadow-black/20 sm:p-5">
-            {/* System Prompt (completely user-controlled, zero hidden text) */}
+            {/* System Prompt (pre-filled, 100% visible & editable) */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label
@@ -371,28 +378,41 @@ export default function App() {
                   className="flex items-center gap-1.5 text-sm font-medium text-slate-200"
                 >
                   <MessageSquareText className="h-4 w-4 text-violet-400" />
-                  系统提示词（System Prompt，可选）
+                  系统提示词（System Prompt，完全可见可改）
                 </label>
-                {systemPrompt && (
-                  <button
-                    type="button"
-                    disabled={isRunning}
-                    onClick={() => setSystemPrompt('')}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
-                  >
-                    <Eraser className="h-3 w-3" />
-                    清空
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {systemPrompt !== DEFAULT_SYSTEM_PROMPT && (
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => setSystemPrompt(DEFAULT_SYSTEM_PROMPT)}
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-indigo-300 transition hover:bg-indigo-500/15 hover:text-indigo-200 disabled:opacity-40"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      恢复默认
+                    </button>
+                  )}
+                  {systemPrompt && (
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => setSystemPrompt('')}
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
+                    >
+                      <Eraser className="h-3 w-3" />
+                      清空
+                    </button>
+                  )}
+                </div>
               </div>
               <textarea
                 id="system-prompt"
-                rows={2}
+                rows={6}
                 value={systemPrompt}
                 onChange={(e) => setSystemPrompt(e.target.value)}
                 disabled={isRunning}
-                placeholder="完全透明、无任何隐藏内容：留空则不发送 system role，也可在此自由填写角色设定或输出格式要求"
-                className="w-full resize-y rounded-xl border border-slate-800 bg-slate-950/90 p-2.5 text-sm leading-relaxed text-slate-100 placeholder-slate-500 outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 disabled:opacity-60"
+                placeholder="留空则不发送 system role；可自由修改规则与示范样例"
+                className="w-full resize-y rounded-xl border border-slate-800 bg-slate-950/90 p-3 text-xs leading-relaxed text-slate-200 placeholder-slate-500 outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 disabled:opacity-60"
               />
             </div>
 
@@ -406,17 +426,30 @@ export default function App() {
                   <Wand2 className="h-4 w-4 text-indigo-400" />
                   脱敏提示词（要脱敏什么）
                 </label>
-                {instruction && (
-                  <button
-                    type="button"
-                    disabled={isRunning}
-                    onClick={() => setInstruction('')}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
-                  >
-                    <Eraser className="h-3 w-3" />
-                    清空
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {instruction !== DEFAULT_INSTRUCTION && (
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => setInstruction(DEFAULT_INSTRUCTION)}
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-indigo-300 transition hover:bg-indigo-500/15 hover:text-indigo-200 disabled:opacity-40"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      恢复默认
+                    </button>
+                  )}
+                  {instruction && (
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => setInstruction('')}
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
+                    >
+                      <Eraser className="h-3 w-3" />
+                      清空
+                    </button>
+                  )}
+                </div>
               </div>
 
               <textarea
