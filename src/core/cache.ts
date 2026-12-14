@@ -1,52 +1,32 @@
-import { QWEN_MODEL } from './models';
+import { GLINER_MODEL_INFO } from './labels';
 import type { MirrorMode } from './types';
 
-const MODEL_KEY_TOKEN = QWEN_MODEL.modelId.replace(/-q4f(16|32)_1-MLC$/, '');
+export const GLINER_CACHE_NAME = 'gliner-pii-w4-cache-v1';
 
-function matchesMirror(url: string, mirror: MirrorMode): boolean {
-  if (mirror === 'hf-mirror') {
-    return url.includes('hf-mirror.com');
-  }
-  return url.includes('huggingface.co');
+export function getModelDownloadUrl(mirror: MirrorMode): string {
+  const host = mirror === 'hf-mirror' ? 'https://hf-mirror.com' : 'https://huggingface.co';
+  return `${host}/${GLINER_MODEL_INFO.modelRepo}/resolve/main/${GLINER_MODEL_INFO.modelFile}`;
 }
 
-/**
- * Checks browser Cache API directly (zero bundle overhead) to see if Qwen3.5-0.8B is cached.
- */
-export async function isModelCached(mirror: MirrorMode): Promise<boolean> {
+export async function isGlinerModelCached(mirror: MirrorMode): Promise<boolean> {
   if (typeof caches === 'undefined') return false;
-
   try {
     const cacheNames = await caches.keys();
-    if (!cacheNames.includes('webllm/model')) return false;
-
-    const modelCache = await caches.open('webllm/model');
-    const requests = await modelCache.keys();
-    return requests.some(
-      (r) =>
-        matchesMirror(r.url, mirror) &&
-        r.url.includes(MODEL_KEY_TOKEN) &&
-        (r.url.includes('ndarray-cache.json') || r.url.includes('params_shard_')),
-    );
+    if (!cacheNames.includes(GLINER_CACHE_NAME)) return false;
+    const cache = await caches.open(GLINER_CACHE_NAME);
+    const hit = await cache.match(getModelDownloadUrl(mirror));
+    return Boolean(hit);
   } catch {
     return false;
   }
 }
 
-export async function clearModelCache(): Promise<void> {
+export async function clearGlinerCache(): Promise<void> {
   if (typeof caches === 'undefined') return;
-
-  const scopes = ['webllm/model', 'webllm/config', 'webllm/wasm'];
-  const existingNames = await caches.keys();
-
-  for (const name of scopes) {
-    if (!existingNames.includes(name)) continue;
-    const cache = await caches.open(name);
-    const keys = await cache.keys();
-    await Promise.all(
-      keys
-        .filter((req) => req.url.includes(MODEL_KEY_TOKEN))
-        .map((req) => cache.delete(req)),
-    );
+  try {
+    await caches.delete(GLINER_CACHE_NAME);
+    await caches.delete('transformers-cache');
+  } catch {
+    // ignore
   }
 }

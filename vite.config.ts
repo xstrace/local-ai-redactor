@@ -9,7 +9,7 @@ export default defineConfig({
     format: 'es',
   },
   optimizeDeps: {
-    exclude: ['@mlc-ai/web-llm'],
+    exclude: ['@huggingface/transformers', 'onnxruntime-web'],
   },
   server: {
     port: 5173,

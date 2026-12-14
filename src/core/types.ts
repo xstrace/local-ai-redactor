@@ -1,41 +1,48 @@
 export type MirrorMode = 'huggingface' | 'hf-mirror';
 
-export interface ModelConfig {
+export type RedactionMode = 'placeholder' | 'mask';
+
+export interface EntityLabelOption {
   id: string;
-  name: string;
-  modelId: string;
-  sizeLabel: string;
-  vramLabel: string;
-  description: string;
+  display: string;
+  modelLabel: string;
+  tagPrefix: string;
+  colorClass: string;
+  isCustom?: boolean;
+}
+
+export interface DetectedSpan {
+  id: string;
+  start: number;
+  end: number;
+  text: string;
+  modelLabel: string;
+  displayLabel: string;
+  tagPrefix: string;
+  colorClass: string;
+  score: number;
+}
+
+export interface MappingEntry {
+  placeholder: string;
+  original: string;
+  displayLabel: string;
+  count: number;
 }
 
 export interface LoadProgress {
   stage: 'idle' | 'loading' | 'ready' | 'error';
   progress: number; // 0 - 1
   text: string;
+  device?: 'webgpu' | 'wasm';
   error?: string;
 }
 
-export interface RewriteOptions {
-  systemPrompt: string;
-  text: string;
-  instruction: string;
-  temperature?: number;
-  enableChunking?: boolean;
-  chunkSize?: number;
-  enableThinking?: boolean;
-  onToken?: (fullTextSoFar: string, delta: string) => void;
-  onThinking?: (thinkingSoFar: string) => void;
-  onChunkProgress?: (current: number, total: number) => void;
-}
-
-export interface RewriteMetrics {
-  ttftMs: number | null;
+export interface DetectionMetrics {
   totalMs: number;
-  outputChars: number;
-  charsPerSec: number | null;
   chunksProcessed: number;
-  modelName: string;
+  device: 'webgpu' | 'wasm';
+  candidateCount: number;
 }
 
 export interface HardwareCapabilities {
@@ -46,5 +53,6 @@ export interface HardwareCapabilities {
 export interface SampleCase {
   id: string;
   title: string;
+  defaultLabelIds: string[];
   text: string;
 }
