@@ -23,6 +23,7 @@ export class RedactionEngineManager {
   };
 
   private activeEngine: EngineKind | null = null;
+  private loadingEngine: EngineKind | null = null;
 
   isLoaded(preset: ModelPreset, mirror: MirrorMode): boolean {
     if (this.activeEngine !== preset.engine) return false;
@@ -40,9 +41,24 @@ export class RedactionEngineManager {
       this.activeEngine = null;
     }
 
+    this.loadingEngine = preset.engine;
     const provider = this.providers[preset.engine];
-    await provider.load(preset, mirror, onProgress);
-    this.activeEngine = preset.engine;
+    try {
+      await provider.load(preset, mirror, onProgress);
+      this.activeEngine = preset.engine;
+    } finally {
+      if (this.loadingEngine === preset.engine) {
+        this.loadingEngine = null;
+      }
+    }
+  }
+
+  async cancelLoad(): Promise<void> {
+    const target = this.loadingEngine ?? this.activeEngine;
+    this.loadingEngine = null;
+    if (target) {
+      await this.providers[target].cancelLoad();
+    }
   }
 
   async rewrite(

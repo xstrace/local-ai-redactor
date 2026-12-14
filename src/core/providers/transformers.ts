@@ -32,6 +32,7 @@ export class TransformersProvider implements RewriteProvider {
   private loadedMirror: MirrorMode | null = null;
   private nextId = 1;
   private aborted = false;
+  private rejectPendingLoad: ((reason?: unknown) => void) | null = null;
 
   isLoaded(presetId: string, mirror: MirrorMode): boolean {
     return (
@@ -39,6 +40,16 @@ export class TransformersProvider implements RewriteProvider {
       this.loadedPreset?.id === presetId &&
       this.loadedMirror === mirror
     );
+  }
+
+  async cancelLoad(): Promise<void> {
+    const reject = this.rejectPendingLoad;
+    this.rejectPendingLoad = null;
+    this.worker?.terminate();
+    this.worker = null;
+    this.loadedPreset = null;
+    this.loadedMirror = null;
+    reject?.(new DOMException('已取消模型下载', 'AbortError'));
   }
 
   private ensureWorker(): Worker {
@@ -78,6 +89,7 @@ export class TransformersProvider implements RewriteProvider {
     const loadWithDevice = (device: 'webgpu' | 'wasm') =>
       new Promise<void>((resolve, reject) => {
         const reqId = this.nextId++;
+        this.rejectPendingLoad = reject;
 
         const onMessage = (event: MessageEvent<WorkerResponse>) => {
           const msg = event.data;
@@ -91,9 +103,11 @@ export class TransformersProvider implements RewriteProvider {
             });
           } else if (msg.type === 'loaded') {
             worker.removeEventListener('message', onMessage);
+            this.rejectPendingLoad = null;
             resolve();
           } else if (msg.type === 'error') {
             worker.removeEventListener('message', onMessage);
+            this.rejectPendingLoad = null;
             reject(new Error(msg.error || 'ONNX 模型加载失败'));
           }
         };
@@ -113,6 +127,9 @@ export class TransformersProvider implements RewriteProvider {
     try {
       await loadWithDevice(preferredDevice);
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
       if (preferredDevice === 'webgpu') {
         onProgress({
           stage: 'loading',
@@ -124,6 +141,8 @@ export class TransformersProvider implements RewriteProvider {
       } else {
         throw err;
       }
+    } finally {
+      this.rejectPendingLoad = null;
     }
 
     this.loadedPreset = preset;

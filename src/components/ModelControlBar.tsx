@@ -1,11 +1,13 @@
+import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Cpu,
   Download,
   Globe,
   Loader2,
   Sparkles,
-  AlertTriangle,
+  XCircle,
 } from 'lucide-react';
 import { MODEL_PRESETS } from '../core/models';
 import type {
@@ -23,6 +25,7 @@ interface ModelControlBarProps {
   loadProgress: LoadProgress;
   isCurrentModelReady: boolean;
   onLoadModel: () => void;
+  onCancelLoad: () => void;
   capabilities: HardwareCapabilities | null;
   disabled?: boolean;
 }
@@ -35,6 +38,7 @@ export function ModelControlBar({
   loadProgress,
   isCurrentModelReady,
   onLoadModel,
+  onCancelLoad,
   capabilities,
   disabled,
 }: ModelControlBarProps) {
@@ -42,12 +46,35 @@ export function ModelControlBar({
   const needsWebGPUWarning =
     selectedPreset.engine === 'webllm' && capabilities && !capabilities.hasWebGPU;
 
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [stalledSec, setStalledSec] = useState(0);
+
+  useEffect(() => {
+    if (!isLoading) {
+      setElapsedSec(0);
+      setStalledSec(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setElapsedSec((s) => s + 1);
+      setStalledSec((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isLoading]);
+
+  // Reset stall counter whenever progress value or status text changes
+  useEffect(() => {
+    if (isLoading) {
+      setStalledSec(0);
+    }
+  }, [isLoading, loadProgress.progress, loadProgress.text]);
+
   return (
     <section className="rounded-2xl border border-slate-800/90 bg-slate-900/70 p-4 shadow-lg shadow-black/20 backdrop-blur">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         {/* Left: Model Selector & Mirror */}
         <div className="flex flex-1 flex-col gap-2.5 sm:flex-row sm:items-center">
-          <div className="flex-1 min-w-[260px]">
+          <div className="min-w-[260px] flex-1">
             <label
               htmlFor="model-select"
               className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-400"
@@ -71,7 +98,7 @@ export function ModelControlBar({
           </div>
 
           {selectedPreset.engine !== 'chrome-ai' && (
-            <div className="sm:w-48">
+            <div className="sm:w-52">
               <label
                 htmlFor="mirror-select"
                 className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-400"
@@ -87,13 +114,13 @@ export function ModelControlBar({
                 className="w-full rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
               >
                 <option value="huggingface">HuggingFace 官方</option>
-                <option value="hf-mirror">HF-Mirror 国内加速</option>
+                <option value="hf-mirror">HF-Mirror + jsDelivr 加速</option>
               </select>
             </div>
           )}
         </div>
 
-        {/* Right: Hardware badge + Load button */}
+        {/* Right: Hardware badge + Load / Cancel buttons */}
         <div className="flex flex-wrap items-center gap-2.5 lg:self-end">
           {capabilities && (
             <div
@@ -109,33 +136,48 @@ export function ModelControlBar({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={onLoadModel}
-            disabled={disabled || isLoading || isCurrentModelReady}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
-              isCurrentModelReady
-                ? 'cursor-default bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
-                : 'bg-indigo-600 text-white hover:bg-indigo-500 active:scale-[0.99] disabled:opacity-50'
-            }`}
-          >
-            {isLoading ? (
-              <>
+          {isLoading ? (
+            <div className="inline-flex items-center gap-2">
+              <span className="inline-flex items-center gap-2 rounded-xl bg-indigo-500/15 px-3.5 py-2 text-sm font-medium text-indigo-200 ring-1 ring-indigo-500/30">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 加载中 {Math.round(loadProgress.progress * 100)}%
-              </>
-            ) : isCurrentModelReady ? (
-              <>
-                <CheckCircle2 className="h-4 w-4" />
-                模型已就绪
-              </>
-            ) : (
-              <>
-                <Download className="h-4 w-4" />
-                预加载模型
-              </>
-            )}
-          </button>
+                <span className="font-mono text-xs text-indigo-300/80">
+                  ({elapsedSec}s)
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={onCancelLoad}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600/90 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-rose-500 active:scale-[0.99]"
+              >
+                <XCircle className="h-4 w-4" />
+                取消下载
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onLoadModel}
+              disabled={disabled || isCurrentModelReady}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
+                isCurrentModelReady
+                  ? 'cursor-default bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+                  : 'bg-indigo-600 text-white hover:bg-indigo-500 active:scale-[0.99] disabled:opacity-50'
+              }`}
+            >
+              {isCurrentModelReady ? (
+                <>
+                  <CheckCircle2 className="h-4 w-4" />
+                  模型已就绪
+                </>
+              ) : (
+                <>
+                  <Download className="h-4 w-4" />
+                  预加载模型
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
 
@@ -166,9 +208,9 @@ export function ModelControlBar({
         </div>
       )}
 
-      {/* Progress / Error bar */}
+      {/* Progress / Stall Hint / Error bar */}
       {(isLoading || loadProgress.stage === 'error') && (
-        <div className="mt-3 space-y-1.5">
+        <div className="mt-3 space-y-2">
           {isLoading && (
             <>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
@@ -180,6 +222,27 @@ export function ModelControlBar({
               <p className="truncate font-mono text-[11px] text-slate-400">
                 {loadProgress.text}
               </p>
+
+              {stalledSec >= 15 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  <span className="flex items-center gap-1.5">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                    已 {stalledSec} 秒无进度更新，可能是当前网络访问模型源受阻（或正在下载较大分片）。可随时点击右侧“取消下载”后切换下载源或更小模型（如 276MB 的 Qwen2.5-0.5B）。
+                  </span>
+                  {mirror === 'huggingface' && selectedPreset.engine !== 'chrome-ai' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCancelLoad();
+                        onChangeMirror('hf-mirror');
+                      }}
+                      className="shrink-0 rounded-lg bg-amber-500/20 px-2.5 py-1 font-medium text-amber-100 ring-1 ring-amber-400/40 transition hover:bg-amber-500/30"
+                    >
+                      取消并切 HF-Mirror 加速
+                    </button>
+                  )}
+                </div>
+              )}
             </>
           )}
           {loadProgress.stage === 'error' && (

@@ -21,7 +21,12 @@ function buildAppConfig(baseConfig: AppConfig, mirror: MirrorMode): AppConfig {
       ...record,
       model: record.model.replace('https://huggingface.co', 'https://hf-mirror.com'),
       model_lib: record.model_lib
-        ? record.model_lib.replace('https://huggingface.co', 'https://hf-mirror.com')
+        ? record.model_lib
+            .replace('https://huggingface.co', 'https://hf-mirror.com')
+            .replace(
+              'https://raw.githubusercontent.com/mlc-ai/binary-mlc-llm-libs/main/',
+              'https://cdn.jsdelivr.net/gh/mlc-ai/binary-mlc-llm-libs@main/',
+            )
         : record.model_lib,
     };
   });
@@ -68,6 +73,8 @@ export class WebLLMProvider implements RewriteProvider {
   private loadedPreset: ModelPreset | null = null;
   private loadedMirror: MirrorMode | null = null;
   private aborted = false;
+  private loadSessionId = 0;
+  private rejectPendingLoad: ((reason?: unknown) => void) | null = null;
 
   isLoaded(presetId: string, mirror: MirrorMode): boolean {
     return (
@@ -75,6 +82,19 @@ export class WebLLMProvider implements RewriteProvider {
       this.loadedPreset?.id === presetId &&
       this.loadedMirror === mirror
     );
+  }
+
+  async cancelLoad(): Promise<void> {
+    this.loadSessionId++;
+    const reject = this.rejectPendingLoad;
+    this.rejectPendingLoad = null;
+    // Immediately kill the worker to abort all in-flight network fetches
+    this.worker?.terminate();
+    this.worker = null;
+    this.engine = null;
+    this.loadedPreset = null;
+    this.loadedMirror = null;
+    reject?.(new DOMException('已取消模型下载', 'AbortError'));
   }
 
   async load(
@@ -91,13 +111,18 @@ export class WebLLMProvider implements RewriteProvider {
       return;
     }
 
+    const sessionId = ++this.loadSessionId;
     onProgress({
       stage: 'loading',
       progress: 0.02,
-      text: `正在初始化 WebGPU 引擎并加载 ${preset.name}...`,
+      text: `正在初始化 WebGPU 引擎并连接模型源 (${mirror === 'hf-mirror' ? 'HF-Mirror + jsDelivr' : 'HuggingFace'})...`,
     });
 
     const { CreateWebWorkerMLCEngine, prebuiltAppConfig } = await import('@mlc-ai/web-llm');
+    if (sessionId !== this.loadSessionId) {
+      throw new DOMException('已取消模型下载', 'AbortError');
+    }
+
     const appConfig = buildAppConfig(prebuiltAppConfig, mirror);
     const resolvedModelId = await resolveSupportedModelId(preset.modelId, appConfig);
     const hasModel = appConfig.model_list.some((m) => m.model_id === resolvedModelId);
@@ -105,25 +130,45 @@ export class WebLLMProvider implements RewriteProvider {
       throw new Error(`WebLLM 预置列表中未找到模型 ${resolvedModelId}`);
     }
 
-    // Recreate worker cleanly when switching mirrors or on first load
-    if (!this.worker || this.loadedMirror !== mirror) {
-      await this.dispose();
-      this.worker = new Worker(
-        new URL('../../worker/webllm.worker.ts', import.meta.url),
-        { type: 'module' },
-      );
-      this.engine = await CreateWebWorkerMLCEngine(this.worker, resolvedModelId, {
-        appConfig,
-        initProgressCallback: (report) => {
-          onProgress({
-            stage: report.progress >= 1 ? 'ready' : 'loading',
-            progress: Math.min(1, Math.max(0, report.progress)),
-            text: report.text || `正在加载 ${preset.name}...`,
-          });
-        },
-      });
-    } else if (this.engine) {
-      await this.engine.reload(resolvedModelId);
+    const cancelPromise = new Promise<never>((_, reject) => {
+      this.rejectPendingLoad = reject;
+    });
+
+    const loadWork = (async () => {
+      // Recreate worker cleanly when switching mirrors or on first load
+      if (!this.worker || this.loadedMirror !== mirror) {
+        await this.dispose();
+        if (sessionId !== this.loadSessionId) {
+          throw new DOMException('已取消模型下载', 'AbortError');
+        }
+        this.worker = new Worker(
+          new URL('../../worker/webllm.worker.ts', import.meta.url),
+          { type: 'module' },
+        );
+        this.engine = await CreateWebWorkerMLCEngine(this.worker, resolvedModelId, {
+          appConfig,
+          initProgressCallback: (report) => {
+            if (sessionId !== this.loadSessionId) return;
+            onProgress({
+              stage: report.progress >= 1 ? 'ready' : 'loading',
+              progress: Math.min(1, Math.max(0, report.progress)),
+              text: report.text || `正在加载 ${preset.name}...`,
+            });
+          },
+        });
+      } else if (this.engine) {
+        await this.engine.reload(resolvedModelId);
+      }
+    })();
+
+    try {
+      await Promise.race([loadWork, cancelPromise]);
+    } finally {
+      this.rejectPendingLoad = null;
+    }
+
+    if (sessionId !== this.loadSessionId) {
+      throw new DOMException('已取消模型下载', 'AbortError');
     }
 
     this.loadedPreset = preset;

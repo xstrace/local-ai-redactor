@@ -107,6 +107,14 @@ export default function App() {
       setLoadedSignature(currentSignature);
       return true;
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setLoadProgress({
+          stage: 'idle',
+          progress: 0,
+          text: '已取消模型下载，可切换模型或下载源后重试',
+        });
+        return false;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       setLoadProgress({
         stage: 'error',
@@ -117,6 +125,16 @@ export default function App() {
       return false;
     }
   }, [selectedPreset, mirror, currentSignature]);
+
+  const handleCancelLoad = useCallback(() => {
+    setLoadedSignature(null);
+    setLoadProgress({
+      stage: 'idle',
+      progress: 0,
+      text: '已取消模型下载',
+    });
+    void managerRef.current?.cancelLoad();
+  }, []);
 
   const handleRunRewrite = useCallback(async () => {
     const manager = managerRef.current;
@@ -255,6 +273,7 @@ export default function App() {
           loadProgress={loadProgress}
           isCurrentModelReady={isCurrentModelReady}
           onLoadModel={() => void handleLoadModel()}
+          onCancelLoad={handleCancelLoad}
           capabilities={capabilities}
           disabled={isRunning}
         />

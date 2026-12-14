@@ -7,6 +7,7 @@ export interface RewriteProvider {
     mirror: MirrorMode,
     onProgress: (progress: LoadProgress) => void,
   ): Promise<void>;
+  cancelLoad(): Promise<void>;
   rewrite(options: RewriteOptions): Promise<{ output: string; metrics: RewriteMetrics }>;
   abort(): Promise<void>;
   dispose(): Promise<void>;

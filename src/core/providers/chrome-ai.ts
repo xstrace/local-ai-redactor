@@ -28,6 +28,11 @@ export class ChromeAIProvider implements RewriteProvider {
     return this.loadedPreset?.id === presetId;
   }
 
+  async cancelLoad(): Promise<void> {
+    this.abortController?.abort();
+    this.loadedPreset = null;
+  }
+
   async load(
     preset: ModelPreset,
     _mirror: MirrorMode,
