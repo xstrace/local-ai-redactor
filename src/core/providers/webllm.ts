@@ -1,8 +1,7 @@
 import type { AppConfig, MLCEngineInterface } from '@mlc-ai/web-llm';
 import {
-  SYSTEM_PROMPT,
   ThinkTagStreamFilter,
-  buildUserMessage,
+  buildRewriteMessages,
   splitTextIntoChunks,
 } from '../prompt';
 import type {
@@ -204,26 +203,28 @@ export class WebLLMProvider implements RewriteProvider {
 
       options.onChunkProgress?.(i + 1, chunks.length);
       const chunk = chunks[i];
-      const userContent = buildUserMessage(
-        chunk.content,
-        options.instruction,
-        Boolean(this.loadedPreset.supportsNoThink),
-      );
+      const messages = buildRewriteMessages(chunk.content, options.instruction);
 
       // Reset KV cache between chunks so long documents stay fast & clean
       await this.engine.resetChat();
 
+      const useThinking =
+        Boolean(this.loadedPreset.supportsNoThink) && Boolean(options.enableThinking);
+
       const stream = await this.engine.chat.completions.create({
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: userContent },
-        ],
+        messages,
         temperature: options.temperature ?? 0.1,
         top_p: 0.9,
-        max_tokens: Math.min(4096, Math.max(512, Math.ceil(chunk.content.length * 2.2))),
+        max_tokens: Math.min(
+          4096,
+          Math.max(
+            useThinking ? 1536 : 512,
+            Math.ceil(chunk.content.length * (useThinking ? 3.5 : 2.2)),
+          ),
+        ),
         stream: true,
         ...(this.loadedPreset.supportsNoThink
-          ? { extra_body: { enable_thinking: false } }
+          ? { extra_body: { enable_thinking: useThinking } }
           : {}),
       });
       const filter = new ThinkTagStreamFilter();
@@ -235,7 +236,10 @@ export class WebLLMProvider implements RewriteProvider {
         if (!rawDelta) continue;
 
         const cleanDelta = filter.push(rawDelta);
-        if (cleanDelta) {
+        if (filter.isThinking) {
+          options.onStatus?.('模型正在深度分析敏感实体...');
+        } else if (cleanDelta) {
+          options.onStatus?.(null);
           if (ttftMs === null) {
             ttftMs = performance.now() - startTime;
           }
@@ -243,6 +247,7 @@ export class WebLLMProvider implements RewriteProvider {
           options.onToken?.(accumulatedOutput + chunkOutput, cleanDelta);
         }
       }
+      options.onStatus?.(null);
 
       if (!this.aborted) {
         const tail = filter.flush();

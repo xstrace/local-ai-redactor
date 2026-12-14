@@ -18,7 +18,7 @@ type WorkerRequest =
   | {
       type: 'generate';
       id: number;
-      messages: Array<{ role: 'system' | 'user'; content: string }>;
+      messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
       temperature: number;
       maxNewTokens: number;
     }

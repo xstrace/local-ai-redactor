@@ -5,6 +5,7 @@ import {
 import {
   SYSTEM_PROMPT,
   ThinkTagStreamFilter,
+  buildRewriteMessages,
   buildUserMessage,
   splitTextIntoChunks,
 } from '../prompt';
@@ -100,15 +101,16 @@ export class ChromeAIProvider implements RewriteProvider {
 
       options.onChunkProgress?.(i + 1, chunks.length);
       const chunk = chunks[i];
+      const fewShotPrompts = buildRewriteMessages(chunk.content, options.instruction).slice(0, -1);
       const session = await api.create({
         temperature: options.temperature ?? 0.1,
         topK: 3,
-        initialPrompts: [{ role: 'system', content: SYSTEM_PROMPT }],
+        initialPrompts: fewShotPrompts,
       });
       this.activeSession = session;
 
       try {
-        const userMsg = buildUserMessage(chunk.content, options.instruction, false);
+        const userMsg = buildUserMessage(chunk.content, options.instruction);
         const filter = new ThinkTagStreamFilter();
         let prevRaw = '';
         let chunkOut = '';

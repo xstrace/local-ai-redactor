@@ -1,30 +1,76 @@
 import type { PromptPreset, SampleCase } from './types';
 
-export const SYSTEM_PROMPT = `你是一个专业、严谨的本地文本脱敏改写引擎。
-你的任务是严格遵循用户的【脱敏要求】，对【原始文本】进行全文改写脱敏。
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
 
-必须严格遵守以下规则：
-1. 精准执行用户的【脱敏要求】，将要求脱敏的敏感信息替换为合适的脱敏占位符（如 [人名_1]、[公司_1]、[手机号_1]、[金额_1]）或按用户指定的方式改写/泛化。
-2. 未要求脱敏的内容、原文语序、换行排版、标点符号和代码结构必须尽量保持原样，不要擅自删改或润色。
-3. 同一敏感实体在全文中多次出现时，使用一致的占位符编号（例如同一个人的名字都替换为 [人名_1]）。
-4. 只输出脱敏后的正文结果！严禁输出任何开场白、解释说明、总结或多余的 Markdown 代码块标记。`;
+export const SYSTEM_PROMPT = `你是专业的文本脱敏改写引擎。
+你的核心职责是：严格遵循用户的【脱敏要求】，找出【原始文本】中所有命中要求的敏感信息，并全部替换为脱敏占位符（如 [人名_1]、[公司_1]、[手机号_1]、[邮箱_1]、[项目代号_1]、[金额_1]、[电话_1]）或按要求进行泛化改写。
 
-export function buildUserMessage(
-  text: string,
-  instruction: string,
-  supportsNoThink = false,
-): string {
+必须严格遵守：
+1. 必须彻底执行脱敏！绝不能把符合【脱敏要求】的任何敏感词原封不动地照抄出来。
+2. 同一实体在全文多次出现时，统一使用相同的编号占位符（如同一个名字均替换为 [人名_1]）。
+3. 未要求脱敏的内容、技术名词、换行段落和代码缩进保持不变。
+4. 只输出脱敏后的完整正文，不要输出任何开场白、解释说明或多余的 Markdown 代码块。`;
+
+const FEW_SHOT_EXAMPLES: ChatMessage[] = [
+  {
+    role: 'user',
+    content: `【脱敏要求】
+隐藏公司名、人名、手机号、邮箱、项目代号和金额，用 [类型_编号] 替换；保留技术需求和交付周期。
+
+【原始文本】
+张经理：星海数据有限公司（项目：Aurora-9）的联系人刘芳（13600001111，liufang@xinghai.com）已确认报价 65 万元，首付 20 万元。系统需支持 Docker 部署，30 天交付，咨询请拨 010-82001234。
+
+请直接输出脱敏后的完整文本：`,
+  },
+  {
+    role: 'assistant',
+    content: `[人名_1]：[公司_1]（项目：[项目代号_1]）的联系人[人名_2]（[手机号_1]，[邮箱_1]）已确认报价 [金额_1]，首付 [金额_2]。系统需支持 Docker 部署，30 天交付，咨询请拨 [电话_1]。`,
+  },
+  {
+    role: 'user',
+    content: `【脱敏要求】
+只隐藏密码和内网 IP，替换为 [已隐藏]，必须保留用户名、端口号和代码格式。
+
+【原始文本】
+host: 192.168.1.50
+port: 3306
+user: app_read
+pass: "Abc@9876"
+
+请直接输出脱敏后的完整文本：`,
+  },
+  {
+    role: 'assistant',
+    content: `host: [已隐藏]
+port: 3306
+user: app_read
+pass: "[已隐藏]"`,
+  },
+];
+
+export function buildUserMessage(text: string, instruction: string): string {
   const cleanInstruction =
-    instruction.trim() || '脱敏所有个人身份隐私信息（姓名、手机号、身份证号、邮箱、住址、公司名、银行卡号等）';
+    instruction.trim() ||
+    '脱敏所有个人身份隐私信息（姓名、手机号、身份证号、邮箱、住址、公司名、银行卡号等）';
 
-  const prefix = supportsNoThink ? '/no_think\n' : '';
-  return `${prefix}【脱敏要求】
+  return `【脱敏要求】
 ${cleanInstruction}
 
 【原始文本】
 ${text}
 
 请直接输出脱敏后的完整文本：`;
+}
+
+export function buildRewriteMessages(text: string, instruction: string): ChatMessage[] {
+  return [
+    { role: 'system', content: SYSTEM_PROMPT },
+    ...FEW_SHOT_EXAMPLES,
+    { role: 'user', content: buildUserMessage(text, instruction) },
+  ];
 }
 
 /**
@@ -35,6 +81,10 @@ export class ThinkTagStreamFilter {
   private buffer = '';
   private insideThink = false;
   private emittedStarted = false;
+
+  get isThinking(): boolean {
+    return this.insideThink;
+  }
 
   push(chunk: string): string {
     this.buffer += chunk;

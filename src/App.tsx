@@ -51,12 +51,14 @@ export default function App() {
   const [temperature, setTemperature] = useState<number>(0.1);
   const [enableChunking, setEnableChunking] = useState<boolean>(true);
   const [chunkSize, setChunkSize] = useState<number>(800);
+  const [enableThinking, setEnableThinking] = useState<boolean>(false);
 
   // Output state
   const [outputText, setOutputText] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'result' | 'diff'>('result');
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [chunkStatus, setChunkStatus] = useState<string | null>(null);
+  const [phaseStatus, setPhaseStatus] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<RewriteMetrics | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
@@ -136,7 +138,7 @@ export default function App() {
     void managerRef.current?.cancelLoad();
   }, []);
 
-  const handleRunRewrite = useCallback(async () => {
+  const handleRunRewrite = useCallback(async (overrideThinking?: boolean) => {
     const manager = managerRef.current;
     if (!manager || isRunning) return;
     if (!sourceText.trim()) {
@@ -147,6 +149,7 @@ export default function App() {
     setRunError(null);
     setMetrics(null);
     setChunkStatus(null);
+    setPhaseStatus(null);
 
     // Load model automatically if not loaded yet
     if (!manager.isLoaded(selectedPreset, mirror)) {
@@ -165,12 +168,16 @@ export default function App() {
         temperature,
         enableChunking,
         chunkSize,
+        enableThinking: overrideThinking ?? enableThinking,
         onChunkProgress: (current, total) => {
           if (total > 1) {
             setChunkStatus(`正在分段改写 ${current} / ${total}`);
           } else {
             setChunkStatus(null);
           }
+        },
+        onStatus: (status) => {
+          setPhaseStatus(status);
         },
         onToken: (fullText) => {
           setOutputText(fullText);
@@ -189,6 +196,7 @@ export default function App() {
     } finally {
       setIsRunning(false);
       setChunkStatus(null);
+      setPhaseStatus(null);
     }
   }, [
     isRunning,
@@ -197,6 +205,7 @@ export default function App() {
     temperature,
     enableChunking,
     chunkSize,
+    enableThinking,
     selectedPreset,
     mirror,
     handleLoadModel,
@@ -435,6 +444,22 @@ export default function App() {
               </div>
             )}
 
+            {/* Quick Thinking Toggle for Qwen3 / Qwen3.5 */}
+            {selectedPreset.supportsNoThink && (
+              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-indigo-500/25 bg-indigo-500/5 px-3 py-2 text-xs text-slate-300">
+                <span>
+                  <strong className="text-indigo-200">深度思考模式</strong>（Qwen3/3.5 专属：先分析敏感词再改写，小模型更准，多耗时 1~2 秒）
+                </span>
+                <input
+                  type="checkbox"
+                  checked={enableThinking}
+                  onChange={(e) => setEnableThinking(e.target.checked)}
+                  disabled={isRunning}
+                  className="ml-2 h-4 w-4 shrink-0 rounded accent-indigo-500"
+                />
+              </label>
+            )}
+
             {/* Action Bar */}
             <div className="flex items-center gap-3 pt-1">
               {!isRunning ? (
@@ -504,7 +529,7 @@ export default function App() {
                 {isRunning && (
                   <span className="inline-flex items-center gap-1.5 text-xs text-indigo-300">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    {chunkStatus || '本地推理改写中...'}
+                    {phaseStatus || chunkStatus || '本地推理改写中...'}
                   </span>
                 )}
                 <button
@@ -533,6 +558,28 @@ export default function App() {
                 {runError}
               </div>
             )}
+
+            {!isRunning &&
+              outputText.trim().length > 0 &&
+              outputText.trim() === sourceText.trim() && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  <span>
+                    模型输出与原文完全一致（小模型出现了照抄现象）。建议开启深度思考或切换更大参数模型（如 Qwen2.5-1.5B / Qwen3-1.7B）。
+                  </span>
+                  {selectedPreset.supportsNoThink && !enableThinking && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEnableThinking(true);
+                        void handleRunRewrite(true);
+                      }}
+                      className="shrink-0 rounded-lg bg-amber-500/20 px-2.5 py-1 font-medium text-amber-100 ring-1 ring-amber-400/40 transition hover:bg-amber-500/30"
+                    >
+                      开启深度思考重试
+                    </button>
+                  )}
+                </div>
+              )}
 
             {/* Output Body */}
             <div className="flex-1">

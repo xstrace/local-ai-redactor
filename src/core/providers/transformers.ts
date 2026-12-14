@@ -1,7 +1,6 @@
 import {
-  SYSTEM_PROMPT,
   ThinkTagStreamFilter,
-  buildUserMessage,
+  buildRewriteMessages,
   splitTextIntoChunks,
 } from '../prompt';
 import type {
@@ -179,11 +178,7 @@ export class TransformersProvider implements RewriteProvider {
 
       options.onChunkProgress?.(i + 1, chunks.length);
       const chunk = chunks[i];
-      const userContent = buildUserMessage(
-        chunk.content,
-        options.instruction,
-        Boolean(this.loadedPreset.supportsNoThink),
-      );
+      const messages = buildRewriteMessages(chunk.content, options.instruction);
 
       const filter = new ThinkTagStreamFilter();
       let chunkOutput = '';
@@ -197,7 +192,10 @@ export class TransformersProvider implements RewriteProvider {
 
           if (msg.type === 'token' && msg.delta) {
             const cleanDelta = filter.push(msg.delta);
-            if (cleanDelta) {
+            if (filter.isThinking) {
+              options.onStatus?.('模型正在深度分析敏感实体...');
+            } else if (cleanDelta) {
+              options.onStatus?.(null);
               if (ttftMs === null) {
                 ttftMs = performance.now() - startTime;
               }
@@ -206,6 +204,7 @@ export class TransformersProvider implements RewriteProvider {
             }
           } else if (msg.type === 'done') {
             worker.removeEventListener('message', onMessage);
+            options.onStatus?.(null);
             if (msg.aborted || this.aborted) {
               reject(new DOMException('已停止生成', 'AbortError'));
               return;
@@ -218,6 +217,7 @@ export class TransformersProvider implements RewriteProvider {
             resolve();
           } else if (msg.type === 'error') {
             worker.removeEventListener('message', onMessage);
+            options.onStatus?.(null);
             reject(new Error(msg.error || '推理出错'));
           }
         };
@@ -226,10 +226,7 @@ export class TransformersProvider implements RewriteProvider {
         worker.postMessage({
           type: 'generate',
           id: reqId,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: userContent },
-          ],
+          messages,
           temperature: options.temperature ?? 0.1,
           maxNewTokens: Math.min(2048, Math.max(256, Math.ceil(chunk.content.length * 2.2))),
         });

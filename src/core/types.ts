@@ -32,8 +32,10 @@ export interface RewriteOptions {
   temperature?: number;
   enableChunking?: boolean;
   chunkSize?: number;
+  enableThinking?: boolean;
   onToken?: (fullTextSoFar: string, delta: string) => void;
   onChunkProgress?: (current: number, total: number) => void;
+  onStatus?: (status: string | null) => void;
 }
 
 export interface RewriteMetrics {
