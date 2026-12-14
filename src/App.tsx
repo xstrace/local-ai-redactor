@@ -36,7 +36,7 @@ import type {
 } from './core/types';
 
 const STORAGE_MIRROR_KEY = 'local-ai-redactor:mirror';
-const STORAGE_THINKING_KEY = 'local-ai-redactor:v2:thinking';
+const STORAGE_THINKING_KEY = 'local-ai-redactor:v3:thinking';
 const STORAGE_SYSTEM_PROMPT_KEY = 'local-ai-redactor:v2:systemPrompt';
 const STORAGE_INSTRUCTION_KEY = 'local-ai-redactor:v2:instruction';
 
@@ -86,15 +86,15 @@ export default function App() {
   const [enableChunking, setEnableChunking] = useState<boolean>(true);
   const [chunkSize, setChunkSize] = useState<number>(800);
   const [enableThinking, setEnableThinking] = useState<boolean>(
-    () => readStorage(STORAGE_THINKING_KEY, 'true') !== 'false',
+    () => readStorage(STORAGE_THINKING_KEY, 'false') === 'true',
   );
 
   // Output state
   const [outputText, setOutputText] = useState<string>('');
+  const [thinkingText, setThinkingText] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'result' | 'diff'>('result');
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [chunkStatus, setChunkStatus] = useState<string | null>(null);
-  const [phaseStatus, setPhaseStatus] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<RewriteMetrics | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
@@ -238,7 +238,7 @@ export default function App() {
       setRunError(null);
       setMetrics(null);
       setChunkStatus(null);
-      setPhaseStatus(null);
+      setThinkingText('');
 
       if (!engine.isLoaded(mirror)) {
         const ok = await handleLoadModel();
@@ -261,8 +261,8 @@ export default function App() {
           onChunkProgress: (current, total) => {
             setChunkStatus(total > 1 ? `正在分段改写 ${current} / ${total}` : null);
           },
-          onStatus: (status) => {
-            setPhaseStatus(status);
+          onThinking: (text) => {
+            setThinkingText(text);
           },
           onToken: (fullText) => {
             setOutputText(fullText);
@@ -281,7 +281,6 @@ export default function App() {
       } finally {
         setIsRunning(false);
         setChunkStatus(null);
-        setPhaseStatus(null);
       }
     },
     [
@@ -690,7 +689,7 @@ export default function App() {
                 {isRunning && (
                   <span className="inline-flex items-center gap-1.5 text-xs text-indigo-300">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    {phaseStatus || chunkStatus || '本地推理改写中...'}
+                    {chunkStatus || (thinkingText && !outputText ? '正在思考中...' : '本地推理改写中...')}
                   </span>
                 )}
                 <button
@@ -718,6 +717,20 @@ export default function App() {
               <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                 {runError}
               </div>
+            )}
+
+            {thinkingText && (
+              <details
+                open={isRunning && !outputText}
+                className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs text-slate-400"
+              >
+                <summary className="cursor-pointer font-medium text-slate-300 select-none">
+                  模型思考过程（{thinkingText.length} 字）
+                </summary>
+                <pre className="mt-2 max-h-40 overflow-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-slate-400">
+                  {thinkingText}
+                </pre>
+              </details>
             )}
 
             <div className="flex-1">

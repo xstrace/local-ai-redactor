@@ -1,7 +1,7 @@
 import type { AppConfig, MLCEngineInterface } from '@mlc-ai/web-llm';
 import { QWEN_MODEL } from '../models';
 import {
-  ThinkTagStreamFilter,
+  ThinkTagStreamSplitter,
   buildMessages,
   splitTextIntoChunks,
 } from '../prompt';
@@ -174,6 +174,7 @@ export class WebLLMRedactorEngine {
       : [{ content: options.text, separatorAfter: '' }];
 
     let accumulatedOutput = '';
+    let accumulatedThinking = '';
 
     for (let i = 0; i < chunks.length; i++) {
       if (this.aborted) {
@@ -198,15 +199,15 @@ export class WebLLMRedactorEngine {
         max_tokens: Math.min(
           4096,
           Math.max(
-            useThinking ? 1536 : 512,
-            Math.ceil(chunk.content.length * (useThinking ? 3.5 : 2.2)),
+            useThinking ? 2048 : 512,
+            Math.ceil(chunk.content.length * (useThinking ? 4 : 2.2)),
           ),
         ),
         stream: true,
         extra_body: { enable_thinking: useThinking },
       });
 
-      const filter = new ThinkTagStreamFilter();
+      const splitter = new ThinkTagStreamSplitter();
       let chunkOutput = '';
 
       for await (const part of stream) {
@@ -214,25 +215,32 @@ export class WebLLMRedactorEngine {
         const rawDelta = part.choices[0]?.delta?.content ?? '';
         if (!rawDelta) continue;
 
-        const cleanDelta = filter.push(rawDelta);
-        if (filter.isThinking) {
-          options.onStatus?.('模型正在深度分析敏感实体...');
-        } else if (cleanDelta) {
-          options.onStatus?.(null);
+        const { thinking, answer } = splitter.push(rawDelta);
+        if (thinking) {
           if (ttftMs === null) {
             ttftMs = performance.now() - startTime;
           }
-          chunkOutput += cleanDelta;
-          options.onToken?.(accumulatedOutput + chunkOutput, cleanDelta);
+          accumulatedThinking += thinking;
+          options.onThinking?.(accumulatedThinking.trim());
+        }
+        if (answer) {
+          if (ttftMs === null) {
+            ttftMs = performance.now() - startTime;
+          }
+          chunkOutput += answer;
+          options.onToken?.(accumulatedOutput + chunkOutput, answer);
         }
       }
-      options.onStatus?.(null);
 
       if (!this.aborted) {
-        const tail = filter.flush();
-        if (tail) {
-          chunkOutput += tail;
-          options.onToken?.(accumulatedOutput + chunkOutput, tail);
+        const tail = splitter.flush();
+        if (tail.thinking) {
+          accumulatedThinking += tail.thinking;
+          options.onThinking?.(accumulatedThinking.trim());
+        }
+        if (tail.answer) {
+          chunkOutput += tail.answer;
+          options.onToken?.(accumulatedOutput + chunkOutput, tail.answer);
         }
       }
 

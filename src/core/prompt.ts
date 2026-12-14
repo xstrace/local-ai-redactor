@@ -46,7 +46,7 @@ export function buildMessages(
 
   const trimmedInstruction = instruction.trim();
   const userContent = trimmedInstruction
-    ? `要求：${trimmedInstruction}\n原文：${text}\n输出：`
+    ? `要求：${trimmedInstruction}\n原文：${text}\n请直接输出脱敏后的文本：`
     : text;
 
   messages.push({ role: 'user', content: userContent });
@@ -54,39 +54,37 @@ export function buildMessages(
 }
 
 /**
- * Stateful streaming filter that strips <think>...</think> reasoning blocks
- * emitted when thinking mode is enabled.
+ * Splits streaming tokens into { thinking, answer } cleanly without ever silently dropping output.
  */
-export class ThinkTagStreamFilter {
+export class ThinkTagStreamSplitter {
   private buffer = '';
   private insideThink = false;
-  private emittedStarted = false;
+  private answerStarted = false;
 
-  get isThinking(): boolean {
-    return this.insideThink;
-  }
-
-  push(chunk: string): string {
+  push(chunk: string): { thinking: string; answer: string } {
     this.buffer += chunk;
-    let output = '';
+    let thinking = '';
+    let answer = '';
 
     while (this.buffer.length > 0) {
       if (this.insideThink) {
         const closeIdx = this.buffer.indexOf('</think>');
-        if (closeIdx === -1) {
-          if (this.buffer.length > 16) {
-            this.buffer = this.buffer.slice(-16);
-          }
-          break;
+        if (closeIdx !== -1) {
+          thinking += this.buffer.slice(0, closeIdx);
+          this.buffer = this.buffer.slice(closeIdx + '</think>'.length);
+          this.insideThink = false;
+          continue;
         }
-        this.buffer = this.buffer.slice(closeIdx + '</think>'.length);
-        this.insideThink = false;
-        continue;
+        const safeLen = this.findSafeFlushLength(this.buffer, '</think>');
+        if (safeLen === 0) break;
+        thinking += this.buffer.slice(0, safeLen);
+        this.buffer = this.buffer.slice(safeLen);
+        break;
       }
 
       const openIdx = this.buffer.indexOf('<think>');
       if (openIdx !== -1) {
-        output += this.buffer.slice(0, openIdx);
+        answer += this.buffer.slice(0, openIdx);
         this.buffer = this.buffer.slice(openIdx + '<think>'.length);
         this.insideThink = true;
         continue;
@@ -95,32 +93,29 @@ export class ThinkTagStreamFilter {
       const safeLen = this.findSafeFlushLength(this.buffer, '<think>');
       if (safeLen === 0) break;
 
-      output += this.buffer.slice(0, safeLen);
+      answer += this.buffer.slice(0, safeLen);
       this.buffer = this.buffer.slice(safeLen);
       break;
     }
 
-    if (!this.emittedStarted && output.length > 0) {
-      output = output.replace(/^\s+/, '');
-      if (output.length > 0) {
-        this.emittedStarted = true;
+    if (!this.answerStarted && answer.length > 0) {
+      answer = answer.replace(/^\s+/, '');
+      if (answer.length > 0) {
+        this.answerStarted = true;
       }
     }
 
-    return output;
+    return { thinking, answer };
   }
 
-  flush(): string {
-    if (this.insideThink) {
-      this.buffer = '';
-      return '';
-    }
-    let out = this.buffer;
+  flush(): { thinking: string; answer: string } {
+    const rest = this.buffer;
     this.buffer = '';
-    if (!this.emittedStarted) {
-      out = out.replace(/^\s+/, '');
+    if (this.insideThink) {
+      return { thinking: rest, answer: '' };
     }
-    return out;
+    const answer = this.answerStarted ? rest : rest.replace(/^\s+/, '');
+    return { thinking: '', answer };
   }
 
   private findSafeFlushLength(text: string, tag: string): number {

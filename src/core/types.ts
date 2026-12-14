@@ -25,8 +25,8 @@ export interface RewriteOptions {
   chunkSize?: number;
   enableThinking?: boolean;
   onToken?: (fullTextSoFar: string, delta: string) => void;
+  onThinking?: (thinkingSoFar: string) => void;
   onChunkProgress?: (current: number, total: number) => void;
-  onStatus?: (status: string | null) => void;
 }
 
 export interface RewriteMetrics {
