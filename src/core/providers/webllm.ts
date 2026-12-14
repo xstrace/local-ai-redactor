@@ -2,7 +2,7 @@ import type { AppConfig, MLCEngineInterface } from '@mlc-ai/web-llm';
 import { QWEN_MODEL } from '../models';
 import {
   ThinkTagStreamFilter,
-  buildRewriteMessages,
+  buildMessages,
   splitTextIntoChunks,
 } from '../prompt';
 import type {
@@ -182,7 +182,11 @@ export class WebLLMRedactorEngine {
 
       options.onChunkProgress?.(i + 1, chunks.length);
       const chunk = chunks[i];
-      const messages = buildRewriteMessages(chunk.content, options.instruction);
+      const messages = buildMessages(
+        options.systemPrompt,
+        options.instruction,
+        chunk.content,
+      );
 
       await this.engine.resetChat();
 

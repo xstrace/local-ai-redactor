@@ -17,6 +17,7 @@ export interface LoadProgress {
 }
 
 export interface RewriteOptions {
+  systemPrompt: string;
   text: string;
   instruction: string;
   temperature?: number;
@@ -42,15 +43,8 @@ export interface HardwareCapabilities {
   gpuDescription: string | null;
 }
 
-export interface PromptPreset {
-  id: string;
-  label: string;
-  prompt: string;
-}
-
 export interface SampleCase {
   id: string;
   title: string;
-  instruction: string;
   text: string;
 }

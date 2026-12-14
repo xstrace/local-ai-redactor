@@ -1,76 +1,38 @@
-import type { PromptPreset, SampleCase } from './types';
+import type { SampleCase } from './types';
 
 export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant';
+  role: 'system' | 'user';
   content: string;
 }
 
-export const SYSTEM_PROMPT = `你是精准的文本脱敏改写引擎。
-你的任务是严格按【脱敏要求】替换【原始文本】中符合要求的敏感信息。
+/**
+ * Builds the exact messages sent to the model strictly from user-visible inputs.
+ * Zero hidden rules, zero preset prompts, zero hidden few-shot turns, zero wrappers.
+ */
+export function buildMessages(
+  systemPrompt: string,
+  instruction: string,
+  text: string,
+): ChatMessage[] {
+  const messages: ChatMessage[] = [];
 
-必须严格遵守：
-1. 只脱敏【脱敏要求】明确指出的信息！未在【脱敏要求】中提及的内容（即使它本身像邮箱、人名、公司名或数字）也必须原样保留，严禁擅自多删或漏删。
-2. 保留字段前缀词（例如“手机：138... ”改为“手机：[手机号_1]”，不要删掉“手机：”）。
-3. 同一实体多次出现时使用相同的编号占位符（如 [人名_1]、[公司_1]）。
-4. 原文段落、换行、标点和代码缩进保持不变。
-5. 只输出脱敏后的完整正文，不要输出任何开场白、解释说明或多余的 Markdown 代码块。`;
+  const trimmedSystem = systemPrompt.trim();
+  if (trimmedSystem) {
+    messages.push({ role: 'system', content: trimmedSystem });
+  }
 
-const FEW_SHOT_EXAMPLES: ChatMessage[] = [
-  {
-    role: 'user',
-    content: `【脱敏要求】
-只隐藏手机号
+  const trimmedInstruction = instruction.trim();
+  const userContent = trimmedInstruction
+    ? `${trimmedInstruction}\n\n${text}`
+    : text;
 
-【原始文本】
-联系人周明（手机：13600001111，邮箱：zhou@test.cn），来自星海科技，报价 50 万元，座机 010-82001234。
-
-请严格只按要求「只隐藏手机号」脱敏，其余所有内容原样保留，直接输出完整文本：`,
-  },
-  {
-    role: 'assistant',
-    content: `联系人周明（手机：[手机号_1]，邮箱：zhou@test.cn），来自星海科技，报价 50 万元，座机 010-82001234。`,
-  },
-  {
-    role: 'user',
-    content: `【脱敏要求】
-隐藏公司名、人名和金额，用 [类型_编号] 替换；保留技术方案和联系方式。
-
-【原始文本】
-赵总您好，蓝海科技已确认由孙磊负责，预算 85 万元，采用 Docker 部署，电话 13511112222。
-
-请严格只按要求「隐藏公司名、人名和金额，用 [类型_编号] 替换；保留技术方案和联系方式。」脱敏，其余所有内容原样保留，直接输出完整文本：`,
-  },
-  {
-    role: 'assistant',
-    content: `[人名_1]您好，[公司_1]已确认由[人名_2]负责，预算 [金额_1]，采用 Docker 部署，电话 13511112222。`,
-  },
-];
-
-export function buildUserMessage(text: string, instruction: string): string {
-  const cleanInstruction =
-    instruction.trim() ||
-    '脱敏所有个人身份隐私信息（姓名、手机号、身份证号、邮箱、住址、公司名、银行卡号等）';
-
-  return `【脱敏要求】
-${cleanInstruction}
-
-【原始文本】
-${text}
-
-请严格只按要求「${cleanInstruction}」脱敏，其余所有内容原样保留，直接输出完整文本：`;
-}
-
-export function buildRewriteMessages(text: string, instruction: string): ChatMessage[] {
-  return [
-    { role: 'system', content: SYSTEM_PROMPT },
-    ...FEW_SHOT_EXAMPLES,
-    { role: 'user', content: buildUserMessage(text, instruction) },
-  ];
+  messages.push({ role: 'user', content: userContent });
+  return messages;
 }
 
 /**
- * Stateful streaming filter that strips accidental <think>...</think> reasoning blocks
- * emitted by hybrid-reasoning models (like Qwen3) while streaming tokens.
+ * Stateful streaming filter that strips <think>...</think> reasoning blocks
+ * emitted when thinking mode is enabled.
  */
 export class ThinkTagStreamFilter {
   private buffer = '';
@@ -89,7 +51,6 @@ export class ThinkTagStreamFilter {
       if (this.insideThink) {
         const closeIdx = this.buffer.indexOf('</think>');
         if (closeIdx === -1) {
-          // Keep tail in case </think> spans chunks
           if (this.buffer.length > 16) {
             this.buffer = this.buffer.slice(-16);
           }
@@ -108,7 +69,6 @@ export class ThinkTagStreamFilter {
         continue;
       }
 
-      // Hold a small suffix if it could be the beginning of "<think>"
       const safeLen = this.findSafeFlushLength(this.buffer, '<think>');
       if (safeLen === 0) break;
 
@@ -155,9 +115,6 @@ export interface TextChunk {
   separatorAfter: string;
 }
 
-/**
- * Splits long text along natural paragraph boundaries while preserving exact separators.
- */
 export function splitTextIntoChunks(text: string, maxChunkChars: number): TextChunk[] {
   if (text.length <= maxChunkChars) {
     return [{ content: text, separatorAfter: '' }];
@@ -178,7 +135,6 @@ export function splitTextIntoChunks(text: string, maxChunkChars: number): TextCh
           chunks.push({ content: current, separatorAfter: sep });
           current = '';
         } else {
-          // Tentatively include separator if next segment fits, otherwise flush
           const nextSeg = rawParts[i + 2] ?? '';
           if (current.length + sep.length + nextSeg.length <= maxChunkChars) {
             current += sep;
@@ -188,7 +144,6 @@ export function splitTextIntoChunks(text: string, maxChunkChars: number): TextCh
           }
         }
       } else {
-        // Very long single paragraph: split by sentence punctuation
         const sentenceChunks = splitLongParagraph(segment, maxChunkChars);
         for (let j = 0; j < sentenceChunks.length; j++) {
           const isLast = j === sentenceChunks.length - 1;
@@ -214,7 +169,7 @@ export function splitTextIntoChunks(text: string, maxChunkChars: number): TextCh
       } else {
         chunks.push({ content: current, separatorAfter: '' });
         current = '';
-        i -= 2; // retry current segment in a fresh chunk
+        i -= 2;
       }
     }
   }
@@ -237,7 +192,6 @@ function splitLongParagraph(paragraph: string, maxLen: number): string[] {
     }
 
     const slice = paragraph.slice(start, start + maxLen);
-    // Prefer splitting after Chinese/English sentence-ending punctuation
     let cut = -1;
     for (const mark of ['。', '！', '？', '；', '. ', '! ', '? ', '; ']) {
       const idx = slice.lastIndexOf(mark);
@@ -257,40 +211,10 @@ function splitLongParagraph(paragraph: string, maxLen: number): string[] {
   return result;
 }
 
-export const PROMPT_PRESETS: PromptPreset[] = [
-  {
-    id: 'general-pii',
-    label: '通用个人隐私',
-    prompt: '脱敏所有人名、手机号、身份证号、邮箱、家庭住址、银行卡号和公司名称，用 [类型_编号] 格式替换。',
-  },
-  {
-    id: 'business-contract',
-    label: '商业合同/报价',
-    prompt: '隐藏所有客户公司名、项目代号、合同金额、单价折扣和具体联系人姓名及电话，保留技术规格、交付周期和产品功能描述。',
-  },
-  {
-    id: 'code-secrets',
-    label: '代码与日志密钥',
-    prompt: '隐藏所有 API Key、Access Token、数据库密码、内网 IP、生产域名和用户邮箱，保留完整代码结构、变量名和报错堆栈信息。',
-  },
-  {
-    id: 'semantic-generalize',
-    label: '语义泛化改写',
-    prompt: '把文本中具体的人名、医院科室、精确日期和具体住址改写为模糊泛化表述（例如“某患者”“某三甲医院”“近期”“华东某市”），保持阅读自然流畅。',
-  },
-  {
-    id: 'selective-keep',
-    label: '精准保留+排除',
-    prompt: '脱敏所有外部客户信息、联系方式和薪资数字，但必须完整保留“星辰科技”作为我方名称，以及所有技术栈名称。',
-  },
-];
-
 export const SAMPLE_CASES: SampleCase[] = [
   {
     id: 'contract',
-    title: '商务邮件与报价',
-    instruction:
-      '隐藏所有客户公司名、人名、手机号、邮箱、项目代号和具体报价金额，用 [类型_编号] 替换；保留产品架构需求和交付时间要求。',
+    title: '商务邮件样例',
     text: `王总您好：
 
 关于华润智联科技有限公司（项目代号：Phoenix-2026）的私有化部署方案，我方销售经理李明（手机：13812349876，邮箱：liming@xingchen.cn）已于昨日与贵司采购总监陈雪确认细节。
@@ -301,18 +225,14 @@ export const SAMPLE_CASES: SampleCase[] = [
   },
   {
     id: 'medical',
-    title: '医疗问诊记录（语义泛化）',
-    instruction:
-      '将患者姓名、身份证号、家庭住址、联系电话、就诊医院名和主治医生姓名脱敏或泛化，但完整保留症状描述、检查指标和用药建议。',
+    title: '医疗记录样例',
     text: `患者赵敏（女，34岁，身份证号 31010419920518224X，住址：上海市徐汇区漕溪北路 88 号 1203 室，电话 13900112233）于 2026年11月12日 在复旦大学附属中山医院呼吸内科就诊，接诊医生为张建国主任。
 
 主诉：持续干咳两周伴夜间轻微喘息，无发热。肺功能检查提示 FEV1/FVC 为 68%，呼出气一氧化氮 FeNO 52 ppb。建议规律使用布地奈德福莫特罗吸入粉雾剂每日两次，两周后复查。`,
   },
   {
     id: 'devops',
-    title: '研发配置与报错日志',
-    instruction:
-      '脱敏所有 API Key、数据库密码、内网 IP、生产域名和研发人员姓名邮箱，必须完整保留代码格式、YAML 缩进和报错堆栈。',
+    title: '配置日志样例',
     text: `# 负责人: 刘洋 <liuyang@acmecorp.com>
 database:
   host: 10.24.18.92

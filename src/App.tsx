@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Code2,
   Copy,
   Eraser,
   FileDiff,
@@ -8,6 +9,7 @@ import {
   Gauge,
   Loader2,
   Lock,
+  MessageSquareText,
   Play,
   SlidersHorizontal,
   Square,
@@ -18,7 +20,7 @@ import { ModelControlBar } from './components/ModelControlBar';
 import { clearModelCache, isModelCached } from './core/cache';
 import { detectHardwareCapabilities } from './core/hardware';
 import { QWEN_MODEL } from './core/models';
-import { PROMPT_PRESETS, SAMPLE_CASES } from './core/prompt';
+import { SAMPLE_CASES, buildMessages } from './core/prompt';
 import { WebLLMRedactorEngine } from './core/providers/webllm';
 import type {
   HardwareCapabilities,
@@ -29,23 +31,20 @@ import type {
 
 const STORAGE_MIRROR_KEY = 'local-ai-redactor:mirror';
 const STORAGE_THINKING_KEY = 'local-ai-redactor:thinking';
+const STORAGE_SYSTEM_PROMPT_KEY = 'local-ai-redactor:systemPrompt';
+const STORAGE_INSTRUCTION_KEY = 'local-ai-redactor:instruction';
 
-function readStoredMirror(): MirrorMode {
+function readStorage(key: string, fallback = ''): string {
   try {
-    const saved = localStorage.getItem(STORAGE_MIRROR_KEY);
-    if (saved === 'huggingface' || saved === 'hf-mirror') return saved;
+    return localStorage.getItem(key) ?? fallback;
   } catch {
-    // ignore
+    return fallback;
   }
-  return 'huggingface';
 }
 
-function readStoredThinking(): boolean {
-  try {
-    return localStorage.getItem(STORAGE_THINKING_KEY) === 'true';
-  } catch {
-    return false;
-  }
+function readStoredMirror(): MirrorMode {
+  const saved = readStorage(STORAGE_MIRROR_KEY);
+  return saved === 'hf-mirror' ? 'hf-mirror' : 'huggingface';
 }
 
 export default function App() {
@@ -64,16 +63,24 @@ export default function App() {
   });
   const [loadedMirror, setLoadedMirror] = useState<MirrorMode | null>(null);
 
-  // Inputs
-  const [instruction, setInstruction] = useState<string>(SAMPLE_CASES[0].instruction);
+  // All prompts are 100% user-controlled & visible (zero hidden presets)
+  const [systemPrompt, setSystemPrompt] = useState<string>(() =>
+    readStorage(STORAGE_SYSTEM_PROMPT_KEY, ''),
+  );
+  const [instruction, setInstruction] = useState<string>(() =>
+    readStorage(STORAGE_INSTRUCTION_KEY, ''),
+  );
   const [sourceText, setSourceText] = useState<string>(SAMPLE_CASES[0].text);
 
-  // Rewrite settings
+  // Settings & raw payload preview
   const [showSettings, setShowSettings] = useState(false);
+  const [showRawPrompt, setShowRawPrompt] = useState(false);
   const [temperature, setTemperature] = useState<number>(0.1);
   const [enableChunking, setEnableChunking] = useState<boolean>(true);
   const [chunkSize, setChunkSize] = useState<number>(800);
-  const [enableThinking, setEnableThinking] = useState<boolean>(readStoredThinking);
+  const [enableThinking, setEnableThinking] = useState<boolean>(
+    () => readStorage(STORAGE_THINKING_KEY) === 'true',
+  );
 
   // Output state
   const [outputText, setOutputText] = useState<string>('');
@@ -86,6 +93,11 @@ export default function App() {
   const [copied, setCopied] = useState<boolean>(false);
 
   const isModelReady = loadedMirror === mirror;
+
+  const exactMessagesPreview = useMemo(
+    () => buildMessages(systemPrompt, instruction, sourceText),
+    [systemPrompt, instruction, sourceText],
+  );
 
   const refreshCacheStatus = useCallback(async (targetMirror: MirrorMode) => {
     const cached = await isModelCached(targetMirror);
@@ -112,6 +124,22 @@ export default function App() {
       // ignore
     }
   }, [enableThinking]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SYSTEM_PROMPT_KEY, systemPrompt);
+    } catch {
+      // ignore
+    }
+  }, [systemPrompt]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_INSTRUCTION_KEY, instruction);
+    } catch {
+      // ignore
+    }
+  }, [instruction]);
 
   useEffect(() => {
     let active = true;
@@ -216,6 +244,7 @@ export default function App() {
 
       try {
         const result = await engine.rewrite({
+          systemPrompt,
           text: sourceText,
           instruction,
           temperature,
@@ -250,6 +279,7 @@ export default function App() {
     },
     [
       isRunning,
+      systemPrompt,
       sourceText,
       instruction,
       temperature,
@@ -276,10 +306,9 @@ export default function App() {
     }
   }, [outputText]);
 
-  const handleApplySample = (sampleId: string) => {
+  const handleApplySampleText = (sampleId: string) => {
     const sample = SAMPLE_CASES.find((s) => s.id === sampleId);
     if (!sample) return;
-    setInstruction(sample.instruction);
     setSourceText(sample.text);
     setOutputText('');
     setMetrics(null);
@@ -300,7 +329,7 @@ export default function App() {
                 本地 AI 智能脱敏工作台
               </h1>
               <p className="text-xs text-slate-400">
-                Qwen3.5-0.8B 浏览器端本地全文改写 · 零正则规则 · 数据不出设备
+                Qwen3.5-0.8B 浏览器端本地全文改写 · 零隐藏提示词 · 零正则 · 数据不出设备
               </p>
             </div>
           </div>
@@ -311,7 +340,7 @@ export default function App() {
               100% 浏览器端离线推理
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-800/80 px-3 py-1 text-slate-300 ring-1 ring-slate-700/70">
-              WebGPU 流式改写
+              提示词完全透明可控
             </span>
           </div>
         </header>
@@ -332,30 +361,62 @@ export default function App() {
 
         {/* Main Workspace */}
         <main className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          {/* LEFT: Inputs */}
+          {/* LEFT: Visible System Prompt + User Prompt + Source Text */}
           <div className="flex flex-col gap-4 rounded-2xl border border-slate-800/90 bg-slate-900/60 p-4 shadow-lg shadow-black/20 sm:p-5">
-            {/* Redaction Prompt */}
-            <div className="space-y-2">
-              <label
-                htmlFor="redaction-prompt"
-                className="flex items-center gap-1.5 text-sm font-medium text-slate-200"
-              >
-                <Wand2 className="h-4 w-4 text-indigo-400" />
-                脱敏提示词（告诉模型要脱敏什么、怎么改写）
-              </label>
-
-              <div className="flex flex-wrap gap-1.5">
-                {PROMPT_PRESETS.map((preset) => (
+            {/* System Prompt (completely user-controlled, zero hidden text) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="system-prompt"
+                  className="flex items-center gap-1.5 text-sm font-medium text-slate-200"
+                >
+                  <MessageSquareText className="h-4 w-4 text-violet-400" />
+                  系统提示词（System Prompt，可选）
+                </label>
+                {systemPrompt && (
                   <button
-                    key={preset.id}
                     type="button"
                     disabled={isRunning}
-                    onClick={() => setInstruction(preset.prompt)}
-                    className="rounded-lg border border-slate-700/70 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-300 transition hover:border-indigo-500/60 hover:bg-indigo-500/10 hover:text-indigo-200 disabled:opacity-50"
+                    onClick={() => setSystemPrompt('')}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
                   >
-                    {preset.label}
+                    <Eraser className="h-3 w-3" />
+                    清空
                   </button>
-                ))}
+                )}
+              </div>
+              <textarea
+                id="system-prompt"
+                rows={2}
+                value={systemPrompt}
+                onChange={(e) => setSystemPrompt(e.target.value)}
+                disabled={isRunning}
+                placeholder="完全透明、无任何隐藏内容：留空则不发送 system role，也可在此自由填写角色设定或输出格式要求"
+                className="w-full resize-y rounded-xl border border-slate-800 bg-slate-950/90 p-2.5 text-sm leading-relaxed text-slate-100 placeholder-slate-500 outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 disabled:opacity-60"
+              />
+            </div>
+
+            {/* Redaction Prompt */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="redaction-prompt"
+                  className="flex items-center gap-1.5 text-sm font-medium text-slate-200"
+                >
+                  <Wand2 className="h-4 w-4 text-indigo-400" />
+                  脱敏提示词（要脱敏什么）
+                </label>
+                {instruction && (
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => setInstruction('')}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
+                  >
+                    <Eraser className="h-3 w-3" />
+                    清空
+                  </button>
+                )}
               </div>
 
               <textarea
@@ -364,13 +425,13 @@ export default function App() {
                 value={instruction}
                 onChange={(e) => setInstruction(e.target.value)}
                 disabled={isRunning}
-                placeholder="例如：隐藏所有人名、客户公司名和具体金额，用 [类型_编号] 替换；保留技术方案和时间节点。"
+                placeholder="直接输入你的脱敏要求（将原样发给模型，不附加任何隐藏规则），例如：把下面文本中的手机号替换成 [手机号]，其余内容原样输出，不要解释："
                 className="w-full resize-y rounded-xl border border-slate-800 bg-slate-950/90 p-3 text-sm leading-relaxed text-slate-100 placeholder-slate-500 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
               />
             </div>
 
             {/* Source Text */}
-            <div className="flex flex-1 flex-col space-y-2">
+            <div className="flex flex-1 flex-col space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
                   htmlFor="source-text"
@@ -381,13 +442,13 @@ export default function App() {
                 </label>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-slate-500">测试样例：</span>
+                  <span className="text-[11px] text-slate-500">测试文本：</span>
                   {SAMPLE_CASES.map((sample) => (
                     <button
                       key={sample.id}
                       type="button"
                       disabled={isRunning}
-                      onClick={() => handleApplySample(sample.id)}
+                      onClick={() => handleApplySampleText(sample.id)}
                       className="rounded-md bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300 transition hover:bg-slate-700 hover:text-white disabled:opacity-50"
                     >
                       {sample.title}
@@ -412,26 +473,48 @@ export default function App() {
 
               <textarea
                 id="source-text"
-                rows={11}
+                rows={9}
                 value={sourceText}
                 onChange={(e) => setSourceText(e.target.value)}
                 disabled={isRunning}
-                placeholder="在此粘贴需要脱敏的文本（邮件、合同、代码日志、聊天记录等）..."
-                className="min-h-[240px] w-full flex-1 resize-y rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 font-mono text-sm leading-relaxed text-slate-100 placeholder-slate-500 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
+                placeholder="在此粘贴需要脱敏的文本..."
+                className="min-h-[200px] w-full flex-1 resize-y rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 font-mono text-sm leading-relaxed text-slate-100 placeholder-slate-500 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
               />
 
-              <div className="flex items-center justify-between text-xs text-slate-500">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                 <span>字数：{sourceText.length} 字符</span>
-                <button
-                  type="button"
-                  onClick={() => setShowSettings((v) => !v)}
-                  className="inline-flex items-center gap-1 text-slate-400 transition hover:text-slate-200"
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
-                  生成参数 {showSettings ? '▲' : '▼'}
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowRawPrompt((v) => !v)}
+                    className="inline-flex items-center gap-1 text-slate-400 transition hover:text-slate-200"
+                  >
+                    <Code2 className="h-3.5 w-3.5" />
+                    实际发送的完整请求 {showRawPrompt ? '▲' : '▼'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSettings((v) => !v)}
+                    className="inline-flex items-center gap-1 text-slate-400 transition hover:text-slate-200"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    生成参数 {showSettings ? '▲' : '▼'}
+                  </button>
+                </div>
               </div>
             </div>
+
+            {/* Transparent Raw Messages Preview */}
+            {showRawPrompt && (
+              <div className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/90 p-3">
+                <div className="text-[11px] font-medium text-slate-400">
+                  实际传给 Qwen3.5-0.8B 的完整 messages（逐字一致，无任何隐藏注入）：
+                </div>
+                <pre className="max-h-48 overflow-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-sky-200/90">
+                  {JSON.stringify(exactMessagesPreview, null, 2)}
+                </pre>
+              </div>
+            )}
 
             {showSettings && (
               <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs sm:grid-cols-2">
@@ -450,7 +533,7 @@ export default function App() {
                     disabled={isRunning}
                     className="w-full accent-indigo-500"
                   />
-                  <p className="text-[11px] text-slate-500">越低越忠于原文格式（推荐 0.05~0.15）</p>
+                  <p className="text-[11px] text-slate-500">越低越稳定（推荐 0.05~0.15）</p>
                 </div>
 
                 <div className="space-y-1.5">
@@ -487,7 +570,7 @@ export default function App() {
             {/* Thinking Mode Toggle */}
             <label className="flex cursor-pointer items-center justify-between rounded-xl border border-indigo-500/25 bg-indigo-500/5 px-3 py-2 text-xs text-slate-300">
               <span>
-                <strong className="text-indigo-200">深度思考模式</strong>（先分析敏感词再改写，更准，约多耗时 1~2 秒）
+                <strong className="text-indigo-200">深度思考模式</strong>（Qwen3.5 原生思考，先推理再输出，约多耗时 1~2 秒）
               </span>
               <input
                 type="checkbox"
@@ -603,28 +686,6 @@ export default function App() {
                 {runError}
               </div>
             )}
-
-            {!isRunning &&
-              outputText.trim().length > 0 &&
-              outputText.trim() === sourceText.trim() && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                  <span>
-                    模型输出与原文一致，建议开启深度思考模式重试以提升敏感词识别率。
-                  </span>
-                  {!enableThinking && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEnableThinking(true);
-                        void handleRunRewrite(true);
-                      }}
-                      className="shrink-0 rounded-lg bg-amber-500/20 px-2.5 py-1 font-medium text-amber-100 ring-1 ring-amber-400/40 transition hover:bg-amber-500/30"
-                    >
-                      开启深度思考重试
-                    </button>
-                  )}
-                </div>
-              )}
 
             <div className="flex-1">
               {activeTab === 'result' ? (
