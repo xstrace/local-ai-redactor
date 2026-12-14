@@ -34,15 +34,16 @@ export interface LoadProgress {
   stage: 'idle' | 'loading' | 'ready' | 'error';
   progress: number; // 0 - 1
   text: string;
-  device?: 'webgpu' | 'wasm';
+  device?: 'wasm';
   error?: string;
 }
 
 export interface DetectionMetrics {
   totalMs: number;
   chunksProcessed: number;
-  device: 'webgpu' | 'wasm';
+  device: 'wasm';
   candidateCount: number;
+  maxProb: number;
 }
 
 export interface HardwareCapabilities {

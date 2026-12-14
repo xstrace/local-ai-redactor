@@ -6,10 +6,11 @@ interface WorkerResponse {
   id: number;
   progress?: number;
   text?: string;
-  device?: 'webgpu' | 'wasm';
+  device?: 'wasm';
   candidates?: RawSpanCandidate[];
   totalMs?: number;
   chunksProcessed?: number;
+  maxProb?: number;
   aborted?: boolean;
   error?: string;
 }
@@ -18,7 +19,7 @@ export class GlinerClient {
   private worker: Worker | null = null;
   private nextId = 1;
   private loadedMirror: MirrorMode | null = null;
-  private activeDevice: 'webgpu' | 'wasm' | null = null;
+  private activeDevice: 'wasm' | null = null;
   private rejectPendingLoad: ((reason?: unknown) => void) | null = null;
 
   private ensureWorker(): Worker {
@@ -35,14 +36,14 @@ export class GlinerClient {
     return this.worker !== null && this.loadedMirror === mirror;
   }
 
-  getDevice(): 'webgpu' | 'wasm' | null {
+  getDevice(): 'wasm' | null {
     return this.activeDevice;
   }
 
   async load(
     mirror: MirrorMode,
     onProgress: (progress: LoadProgress) => void,
-  ): Promise<'webgpu' | 'wasm'> {
+  ): Promise<'wasm'> {
     if (this.isLoaded(mirror) && this.activeDevice) {
       onProgress({
         stage: 'ready',
@@ -55,7 +56,7 @@ export class GlinerClient {
 
     const worker = this.ensureWorker();
 
-    return new Promise<'webgpu' | 'wasm'>((resolve, reject) => {
+    return new Promise<'wasm'>((resolve, reject) => {
       const reqId = this.nextId++;
       this.rejectPendingLoad = reject;
 
@@ -133,8 +134,9 @@ export class GlinerClient {
             metrics: {
               totalMs: msg.totalMs ?? 0,
               chunksProcessed: msg.chunksProcessed ?? 1,
-              device: msg.device ?? 'wasm',
+              device: 'wasm',
               candidateCount: candidates.length,
+              maxProb: msg.maxProb ?? 0,
             },
           });
         } else if (msg.type === 'error') {

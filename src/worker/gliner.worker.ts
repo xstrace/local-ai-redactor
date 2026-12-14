@@ -1,5 +1,5 @@
 import { AutoTokenizer, env, type PreTrainedTokenizer } from '@huggingface/transformers';
-import * as ort from 'onnxruntime-web';
+import * as ort from 'onnxruntime-web/wasm';
 import { GLINER_CACHE_NAME, getModelDownloadUrl } from '../core/cache';
 import {
   chunkWordTokens,
@@ -31,7 +31,7 @@ const MAX_WIDTH = 12;
 
 let session: ort.InferenceSession | null = null;
 let tokenizer: PreTrainedTokenizer | null = null;
-let activeDevice: 'webgpu' | 'wasm' = 'wasm';
+const activeDevice = 'wasm' as const;
 let loadedMirror: MirrorMode | null = null;
 let loadAbortController: AbortController | null = null;
 
@@ -197,29 +197,14 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         type: 'progress',
         id: msg.id,
         progress: 0.9,
-        text: '正在初始化 ONNX 推理引擎（优先 WebGPU，自动回退 WASM）...',
+        text: '正在初始化 ONNX WASM 推理引擎...',
       });
 
-      const hasWebGPU = typeof navigator !== 'undefined' && 'gpu' in navigator;
-      let createdSession: ort.InferenceSession | null = null;
-
-      if (hasWebGPU) {
-        try {
-          createdSession = await ort.InferenceSession.create(modelBytes, {
-            executionProviders: ['webgpu'],
-          });
-          activeDevice = 'webgpu';
-        } catch {
-          createdSession = null;
-        }
-      }
-
-      if (!createdSession) {
-        createdSession = await ort.InferenceSession.create(modelBytes, {
-          executionProviders: ['wasm'],
-        });
-        activeDevice = 'wasm';
-      }
+      // model_w4_e4.onnx uses CPU-specific MatMulNBits + GatherBlockQuantized ops;
+      // always run on the verified WASM execution provider so logits never corrupt on WebGPU.
+      const createdSession = await ort.InferenceSession.create(modelBytes, {
+        executionProviders: ['wasm'],
+      });
 
       session = createdSession;
       loadedMirror = msg.mirror;
@@ -277,6 +262,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const maxWordsPerChunk = Math.max(80, Math.min(160, 320 - prefixIds.length));
       const chunks = chunkWordTokens(allWords, maxWordsPerChunk, 20);
       const allCandidates: RawSpanCandidate[] = [];
+      let maxLogit = -Infinity;
 
       for (const chunkWords of chunks) {
         const numWords = chunkWords.length;
@@ -325,6 +311,14 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         const logitsTensor = outputs[session.outputNames[0]];
         const logitsData = logitsTensor.data as Float32Array;
 
+        for (let i = 0; i < logitsData.length; i++) {
+          const v = logitsData[i];
+          if (Number.isNaN(v)) {
+            throw new Error('模型推理返回了无效数值 (NaN)，请清理缓存后重新加载模型。');
+          }
+          if (v > maxLogit) maxLogit = v;
+        }
+
         const chunkCandidates = decodeChunkSpans(
           logitsData,
           numWords,
@@ -337,6 +331,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         allCandidates.push(...chunkCandidates);
       }
 
+      const maxProb =
+        maxLogit === -Infinity ? 0 : 1 / (1 + Math.exp(-maxLogit));
+
       self.postMessage({
         type: 'result',
         id: msg.id,
@@ -344,6 +341,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         totalMs: Math.round(performance.now() - t0),
         chunksProcessed: chunks.length,
         device: activeDevice,
+        maxProb,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

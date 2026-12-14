@@ -24,7 +24,7 @@ interface ModelControlBarProps {
   loadProgress: LoadProgress;
   isModelReady: boolean;
   isCached: boolean;
-  activeDevice: 'webgpu' | 'wasm' | null;
+  activeDevice: 'wasm' | null;
   onLoadModel: () => void;
   onCancelLoad: () => void;
   onClearCache: () => void;
@@ -120,17 +120,11 @@ export function ModelControlBar({
         {/* Right: Device badge + Load / Cancel / Clear */}
         <div className="flex flex-wrap items-center gap-2 lg:self-end">
           <div
-            title={capabilities?.gpuDescription ?? 'ONNX Runtime Web'}
+            title={capabilities?.gpuDescription ?? 'ONNX Runtime Web (WASM SIMD)'}
             className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/25"
           >
             <Cpu className="h-3.5 w-3.5" />
-            {activeDevice
-              ? activeDevice === 'webgpu'
-                ? '运行中: WebGPU'
-                : '运行中: WASM'
-              : capabilities?.hasWebGPU
-                ? 'WebGPU / WASM 可用'
-                : 'WASM CPU 可用'}
+            {activeDevice ? '运行中: ONNX WASM' : 'ONNX WASM 本地引擎'}
           </div>
 
           {isLoading ? (

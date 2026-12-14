@@ -63,7 +63,7 @@ export default function App() {
   const [mirror, setMirror] = useState<MirrorMode>(readStoredMirror);
   const [isCached, setIsCached] = useState<boolean>(false);
   const [loadedMirror, setLoadedMirror] = useState<MirrorMode | null>(null);
-  const [activeDevice, setActiveDevice] = useState<'webgpu' | 'wasm' | null>(null);
+  const [activeDevice, setActiveDevice] = useState<'wasm' | null>(null);
   const [loadProgress, setLoadProgress] = useState<LoadProgress>({
     stage: 'idle',
     progress: 0,
@@ -765,6 +765,11 @@ export default function App() {
                     {' · '}
                     当前生效命中{' '}
                     <strong className="font-mono text-emerald-300">{activeHitCount} 处</strong>
+                    {' · '}
+                    最高分{' '}
+                    <strong className="font-mono text-slate-200">
+                      {Math.round(metrics.maxProb * 100)}%
+                    </strong>
                   </>
                 ) : (
                   '等待执行本地实体检测'
