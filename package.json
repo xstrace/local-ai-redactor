@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "build:pages": "VITE_BASE_PATH=/local-ai-redactor/ npm run build"
+    "build:pages": "VITE_BASE_PATH=/local-ai-redactor/ npm run build",
+    "deploy:pages": "bash scripts/deploy-pages.sh"
   },
   "keywords": [],
   "author": "",
