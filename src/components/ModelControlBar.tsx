@@ -11,22 +11,19 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { MODEL_PRESETS } from '../core/models';
+import { QWEN_MODEL } from '../core/models';
 import type {
   HardwareCapabilities,
   LoadProgress,
   MirrorMode,
-  ModelPreset,
 } from '../core/types';
 
 interface ModelControlBarProps {
-  selectedPreset: ModelPreset;
-  onSelectModel: (id: string) => void;
   mirror: MirrorMode;
   onChangeMirror: (mirror: MirrorMode) => void;
   loadProgress: LoadProgress;
-  isCurrentModelReady: boolean;
-  cachedModelIds: Set<string>;
+  isModelReady: boolean;
+  isCached: boolean;
   onLoadModel: () => void;
   onCancelLoad: () => void;
   onClearCache: () => void;
@@ -35,13 +32,11 @@ interface ModelControlBarProps {
 }
 
 export function ModelControlBar({
-  selectedPreset,
-  onSelectModel,
   mirror,
   onChangeMirror,
   loadProgress,
-  isCurrentModelReady,
-  cachedModelIds,
+  isModelReady,
+  isCached,
   onLoadModel,
   onCancelLoad,
   onClearCache,
@@ -49,12 +44,9 @@ export function ModelControlBar({
   disabled,
 }: ModelControlBarProps) {
   const isLoading = loadProgress.stage === 'loading';
-  const isSelectedCached = cachedModelIds.has(selectedPreset.id);
   const isReadingFromCache =
-    isLoading &&
-    (loadProgress.text.toLowerCase().includes('from cache') || isSelectedCached);
-  const needsWebGPUWarning =
-    selectedPreset.engine === 'webllm' && capabilities && !capabilities.hasWebGPU;
+    isLoading && (loadProgress.text.toLowerCase().includes('from cache') || isCached);
+  const noWebGPU = capabilities !== null && !capabilities.hasWebGPU;
 
   const [elapsedSec, setElapsedSec] = useState(0);
   const [stalledSec, setStalledSec] = useState(0);
@@ -81,59 +73,53 @@ export function ModelControlBar({
   return (
     <section className="rounded-2xl border border-slate-800/90 bg-slate-900/70 p-4 shadow-lg shadow-black/20 backdrop-blur">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        {/* Left: Model Selector & Mirror */}
+        {/* Left: Fixed Qwen3.5-0.8B info + Mirror */}
         <div className="flex flex-1 flex-col gap-2.5 sm:flex-row sm:items-center">
-          <div className="min-w-[260px] flex-1">
+          <div className="flex flex-1 items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/70 px-3.5 py-2.5">
+            <Sparkles className="h-4 w-4 shrink-0 text-indigo-400" />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold text-white">
+                  {QWEN_MODEL.name}
+                </span>
+                <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+                  {QWEN_MODEL.sizeLabel} · {QWEN_MODEL.vramLabel}
+                </span>
+                {isCached && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-500/25">
+                    <HardDrive className="h-3 w-3" />
+                    本地已缓存
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 truncate text-xs text-slate-400">
+                {QWEN_MODEL.description}
+              </p>
+            </div>
+          </div>
+
+          <div className="sm:w-52">
             <label
-              htmlFor="model-select"
+              htmlFor="mirror-select"
               className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-400"
             >
-              <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-              本地推理模型（自动记忆上次选择，下载后缓存于浏览器本地）
+              <Globe className="h-3.5 w-3.5 text-sky-400" />
+              权重下载源
             </label>
             <select
-              id="model-select"
-              value={selectedPreset.id}
-              onChange={(e) => onSelectModel(e.target.value)}
+              id="mirror-select"
+              value={mirror}
+              onChange={(e) => onChangeMirror(e.target.value as MirrorMode)}
               disabled={disabled || isLoading}
               className="w-full rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
             >
-              {MODEL_PRESETS.map((preset) => {
-                const cachedTag = cachedModelIds.has(preset.id) ? '✓ 已缓存 · ' : '';
-                return (
-                  <option key={preset.id} value={preset.id}>
-                    {cachedTag}
-                    {preset.name} ({preset.sizeLabel} · {preset.badge})
-                  </option>
-                );
-              })}
+              <option value="huggingface">HuggingFace 官方</option>
+              <option value="hf-mirror">HF-Mirror + jsDelivr 加速</option>
             </select>
           </div>
-
-          {selectedPreset.engine !== 'chrome-ai' && (
-            <div className="sm:w-52">
-              <label
-                htmlFor="mirror-select"
-                className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-400"
-              >
-                <Globe className="h-3.5 w-3.5 text-sky-400" />
-                权重下载源
-              </label>
-              <select
-                id="mirror-select"
-                value={mirror}
-                onChange={(e) => onChangeMirror(e.target.value as MirrorMode)}
-                disabled={disabled || isLoading}
-                className="w-full rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
-              >
-                <option value="huggingface">HuggingFace 官方</option>
-                <option value="hf-mirror">HF-Mirror + jsDelivr 加速</option>
-              </select>
-            </div>
-          )}
         </div>
 
-        {/* Right: Hardware badge + Load / Cancel / Clear buttons */}
+        {/* Right: WebGPU badge + Load / Cancel / Clear */}
         <div className="flex flex-wrap items-center gap-2 lg:self-end">
           {capabilities && (
             <div
@@ -141,11 +127,11 @@ export function ModelControlBar({
               className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium ring-1 ${
                 capabilities.hasWebGPU
                   ? 'bg-emerald-500/10 text-emerald-300 ring-emerald-500/25'
-                  : 'bg-amber-500/10 text-amber-300 ring-amber-500/25'
+                  : 'bg-rose-500/10 text-rose-300 ring-rose-500/25'
               }`}
             >
               <Cpu className="h-3.5 w-3.5" />
-              {capabilities.hasWebGPU ? 'WebGPU 可用' : '无 WebGPU'}
+              {capabilities.hasWebGPU ? 'WebGPU 可用' : '不支持 WebGPU'}
             </div>
           )}
 
@@ -173,21 +159,21 @@ export function ModelControlBar({
               <button
                 type="button"
                 onClick={onLoadModel}
-                disabled={disabled || isCurrentModelReady}
+                disabled={disabled || isModelReady || noWebGPU}
                 className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
-                  isCurrentModelReady
+                  isModelReady
                     ? 'cursor-default bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
-                    : isSelectedCached
+                    : isCached
                       ? 'bg-emerald-600 text-white hover:bg-emerald-500 active:scale-[0.99] disabled:opacity-50'
                       : 'bg-indigo-600 text-white hover:bg-indigo-500 active:scale-[0.99] disabled:opacity-50'
                 }`}
               >
-                {isCurrentModelReady ? (
+                {isModelReady ? (
                   <>
                     <CheckCircle2 className="h-4 w-4" />
                     显存已就绪
                   </>
-                ) : isSelectedCached ? (
+                ) : isCached ? (
                   <>
                     <HardDrive className="h-4 w-4" />
                     从本地缓存载入
@@ -200,12 +186,12 @@ export function ModelControlBar({
                 )}
               </button>
 
-              {isSelectedCached && selectedPreset.engine !== 'chrome-ai' && (
+              {isCached && (
                 <button
                   type="button"
                   onClick={onClearCache}
                   disabled={disabled}
-                  title="清理当前模型的本地浏览器缓存"
+                  title="清理本地浏览器缓存"
                   className="inline-flex items-center gap-1 rounded-xl border border-slate-700/80 bg-slate-950 px-2.5 py-2 text-xs text-slate-400 transition hover:border-rose-500/50 hover:text-rose-300 disabled:opacity-40"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -216,40 +202,15 @@ export function ModelControlBar({
         </div>
       </div>
 
-      {/* Model description + cache status row */}
-      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-        <p>
-          <span className="font-medium text-slate-300">{selectedPreset.vramLabel}</span>
-          {' · '}
-          {selectedPreset.description}
-        </p>
-        {isSelectedCached && !isCurrentModelReady && !isLoading && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] text-emerald-300 ring-1 ring-emerald-500/20">
-            <HardDrive className="h-3 w-3" />
-            本地已有缓存（免重新下载，刷新后仅需数秒读入显存）
-          </span>
-        )}
-      </div>
-
-      {/* WebGPU compatibility warning */}
-      {needsWebGPUWarning && (
-        <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+      {noWebGPU && (
+        <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
           <span>
-            当前浏览器未检测到 WebGPU 支持。建议切换到{' '}
-            <button
-              type="button"
-              onClick={() => onSelectModel('qwen2.5-0.5b-onnx')}
-              className="font-semibold underline hover:text-white"
-            >
-              Qwen2.5-0.5B (ONNX 兼容)
-            </button>{' '}
-            以在 CPU WASM 下本地运行，或使用最新版 Chrome / Edge 开启硬件加速。
+            当前浏览器未检测到 WebGPU 支持。请使用最新版 Chrome / Edge（并开启硬件加速）运行本地 Qwen3.5-0.8B。
           </span>
         </div>
       )}
 
-      {/* Progress / Stall Hint / Error bar */}
       {(isLoading || loadProgress.stage === 'error') && (
         <div className="mt-3 space-y-2">
           {isLoading && (
@@ -268,9 +229,9 @@ export function ModelControlBar({
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                   <span className="flex items-center gap-1.5">
                     <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-                    已 {stalledSec} 秒无进度更新，可能是当前网络访问模型源受阻（或正在下载较大分片）。可随时点击右侧“取消”后切换下载源或更小模型（如 276MB 的 Qwen2.5-0.5B）。
+                    已 {stalledSec} 秒无进度更新，可能是当前网络访问模型源受阻，可点击“取消”并切换下载源。
                   </span>
-                  {mirror === 'huggingface' && selectedPreset.engine !== 'chrome-ai' && (
+                  {mirror === 'huggingface' && (
                     <button
                       type="button"
                       onClick={() => {

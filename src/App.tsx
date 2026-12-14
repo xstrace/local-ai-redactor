@@ -15,11 +15,11 @@ import {
 } from 'lucide-react';
 import { DiffView } from './components/DiffView';
 import { ModelControlBar } from './components/ModelControlBar';
-import { clearModelCache, detectCachedModels } from './core/cache';
-import { RedactionEngineManager } from './core/engineManager';
+import { clearModelCache, isModelCached } from './core/cache';
 import { detectHardwareCapabilities } from './core/hardware';
-import { DEFAULT_MODEL_ID, MODEL_PRESETS, getModelPresetById } from './core/models';
+import { QWEN_MODEL } from './core/models';
 import { PROMPT_PRESETS, SAMPLE_CASES } from './core/prompt';
+import { WebLLMRedactorEngine } from './core/providers/webllm';
 import type {
   HardwareCapabilities,
   LoadProgress,
@@ -27,21 +27,8 @@ import type {
   RewriteMetrics,
 } from './core/types';
 
-const STORAGE_MODEL_KEY = 'local-ai-redactor:modelId';
 const STORAGE_MIRROR_KEY = 'local-ai-redactor:mirror';
 const STORAGE_THINKING_KEY = 'local-ai-redactor:thinking';
-
-function readStoredModelId(): string {
-  try {
-    const saved = localStorage.getItem(STORAGE_MODEL_KEY);
-    if (saved && MODEL_PRESETS.some((m) => m.id === saved)) {
-      return saved;
-    }
-  } catch {
-    // ignore
-  }
-  return DEFAULT_MODEL_ID;
-}
 
 function readStoredMirror(): MirrorMode {
   try {
@@ -62,31 +49,20 @@ function readStoredThinking(): boolean {
 }
 
 export default function App() {
-  const managerRef = useRef<RedactionEngineManager | null>(null);
-  if (!managerRef.current) {
-    managerRef.current = new RedactionEngineManager();
+  const engineRef = useRef<WebLLMRedactorEngine | null>(null);
+  if (!engineRef.current) {
+    engineRef.current = new WebLLMRedactorEngine();
   }
 
-  const hadSavedModelRef = useRef<boolean>(
-    (() => {
-      try {
-        return Boolean(localStorage.getItem(STORAGE_MODEL_KEY));
-      } catch {
-        return false;
-      }
-    })(),
-  );
-
   const [capabilities, setCapabilities] = useState<HardwareCapabilities | null>(null);
-  const [selectedModelId, setSelectedModelId] = useState<string>(readStoredModelId);
   const [mirror, setMirror] = useState<MirrorMode>(readStoredMirror);
-  const [cachedModelIds, setCachedModelIds] = useState<Set<string>>(() => new Set());
+  const [isCached, setIsCached] = useState<boolean>(false);
   const [loadProgress, setLoadProgress] = useState<LoadProgress>({
     stage: 'idle',
     progress: 0,
-    text: '尚未加载本地模型',
+    text: '尚未加载模型',
   });
-  const [loadedSignature, setLoadedSignature] = useState<string | null>(null);
+  const [loadedMirror, setLoadedMirror] = useState<MirrorMode | null>(null);
 
   // Inputs
   const [instruction, setInstruction] = useState<string>(SAMPLE_CASES[0].instruction);
@@ -109,41 +85,17 @@ export default function App() {
   const [metrics, setMetrics] = useState<RewriteMetrics | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
 
-  const selectedPreset = getModelPresetById(selectedModelId);
-  const currentSignature = `${selectedPreset.id}|${mirror}`;
-  const isCurrentModelReady = loadedSignature === currentSignature;
+  const isModelReady = loadedMirror === mirror;
 
   const refreshCacheStatus = useCallback(async (targetMirror: MirrorMode) => {
-    const cached = await detectCachedModels(targetMirror);
-    setCachedModelIds(cached);
+    const cached = await isModelCached(targetMirror);
+    setIsCached(cached);
     return cached;
   }, []);
 
   useEffect(() => {
-    let active = true;
-    void refreshCacheStatus(mirror).then((cached) => {
-      if (!active) return;
-      // If user had no saved preference before this visit, auto-pick an already-cached model
-      if (!hadSavedModelRef.current && !cached.has(selectedModelId) && cached.size > 0) {
-        const firstCached = MODEL_PRESETS.find((m) => cached.has(m.id));
-        if (firstCached) {
-          hadSavedModelRef.current = true;
-          setSelectedModelId(firstCached.id);
-        }
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [mirror, refreshCacheStatus, selectedModelId]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_MODEL_KEY, selectedModelId);
-    } catch {
-      // ignore
-    }
-  }, [selectedModelId]);
+    void refreshCacheStatus(mirror);
+  }, [mirror, refreshCacheStatus]);
 
   useEffect(() => {
     try {
@@ -164,16 +116,7 @@ export default function App() {
   useEffect(() => {
     let active = true;
     detectHardwareCapabilities().then((caps) => {
-      if (!active) return;
-      setCapabilities(caps);
-      // Only auto-fallback if no saved WebGPU model preference
-      if (!caps.hasWebGPU) {
-        if (caps.chromeBuiltInAI === 'available') {
-          setSelectedModelId('chrome-gemini-nano');
-        } else {
-          setSelectedModelId('qwen2.5-0.5b-onnx');
-        }
-      }
+      if (active) setCapabilities(caps);
     });
     return () => {
       active = false;
@@ -181,26 +124,26 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const mgr = managerRef.current;
+    const engine = engineRef.current;
     return () => {
-      void mgr?.disposeAll();
+      void engine?.dispose();
     };
   }, []);
 
   const handleLoadModel = useCallback(async (): Promise<boolean> => {
-    const manager = managerRef.current;
-    if (!manager) return false;
-    if (manager.isLoaded(selectedPreset, mirror)) {
-      setLoadedSignature(currentSignature);
+    const engine = engineRef.current;
+    if (!engine) return false;
+    if (engine.isLoaded(mirror)) {
+      setLoadedMirror(mirror);
       return true;
     }
 
     setRunError(null);
     try {
-      await manager.load(selectedPreset, mirror, (progress) => {
+      await engine.load(mirror, (progress) => {
         setLoadProgress(progress);
       });
-      setLoadedSignature(currentSignature);
+      setLoadedMirror(mirror);
       void refreshCacheStatus(mirror);
       return true;
     } catch (err) {
@@ -208,7 +151,7 @@ export default function App() {
         setLoadProgress({
           stage: 'idle',
           progress: 0,
-          text: '已取消模型下载，可切换模型或下载源后重试',
+          text: '已取消模型加载',
         });
         return false;
       }
@@ -221,108 +164,105 @@ export default function App() {
       });
       return false;
     }
-  }, [selectedPreset, mirror, currentSignature]);
+  }, [mirror, refreshCacheStatus]);
 
   const handleCancelLoad = useCallback(() => {
-    setLoadedSignature(null);
+    setLoadedMirror(null);
     setLoadProgress({
       stage: 'idle',
       progress: 0,
       text: '已取消模型加载',
     });
-    void managerRef.current?.cancelLoad();
+    void engineRef.current?.cancelLoad();
   }, []);
 
   const handleClearCache = useCallback(async () => {
     if (isRunning) return;
-    if (loadedSignature === currentSignature) {
-      await managerRef.current?.disposeAll();
-      setLoadedSignature(null);
+    if (loadedMirror !== null) {
+      await engineRef.current?.dispose();
+      setLoadedMirror(null);
     }
-    await clearModelCache(selectedPreset);
+    await clearModelCache();
     await refreshCacheStatus(mirror);
     setLoadProgress({
       stage: 'idle',
       progress: 0,
-      text: `已清理 ${selectedPreset.name} 的本地缓存`,
+      text: `已清理 ${QWEN_MODEL.name} 的本地缓存`,
     });
-  }, [isRunning, loadedSignature, currentSignature, selectedPreset, mirror, refreshCacheStatus]);
+  }, [isRunning, loadedMirror, mirror, refreshCacheStatus]);
 
-  const handleRunRewrite = useCallback(async (overrideThinking?: boolean) => {
-    const manager = managerRef.current;
-    if (!manager || isRunning) return;
-    if (!sourceText.trim()) {
-      setRunError('请输入要脱敏的文本。');
-      return;
-    }
-
-    setRunError(null);
-    setMetrics(null);
-    setChunkStatus(null);
-    setPhaseStatus(null);
-
-    // Load model automatically if not loaded yet
-    if (!manager.isLoaded(selectedPreset, mirror)) {
-      const ok = await handleLoadModel();
-      if (!ok) return;
-    }
-
-    setIsRunning(true);
-    setOutputText('');
-    setActiveTab('result');
-
-    try {
-      const result = await manager.rewrite({
-        text: sourceText,
-        instruction,
-        temperature,
-        enableChunking,
-        chunkSize,
-        enableThinking: overrideThinking ?? enableThinking,
-        onChunkProgress: (current, total) => {
-          if (total > 1) {
-            setChunkStatus(`正在分段改写 ${current} / ${total}`);
-          } else {
-            setChunkStatus(null);
-          }
-        },
-        onStatus: (status) => {
-          setPhaseStatus(status);
-        },
-        onToken: (fullText) => {
-          setOutputText(fullText);
-        },
-      });
-
-      setOutputText(result.output);
-      setMetrics(result.metrics);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setRunError('已手动停止生成（已保留当前输出内容）。');
-      } else {
-        const msg = err instanceof Error ? err.message : String(err);
-        setRunError(`脱敏改写失败：${msg}`);
+  const handleRunRewrite = useCallback(
+    async (overrideThinking?: boolean) => {
+      const engine = engineRef.current;
+      if (!engine || isRunning) return;
+      if (!sourceText.trim()) {
+        setRunError('请输入要脱敏的文本。');
+        return;
       }
-    } finally {
-      setIsRunning(false);
+
+      setRunError(null);
+      setMetrics(null);
       setChunkStatus(null);
       setPhaseStatus(null);
-    }
-  }, [
-    isRunning,
-    sourceText,
-    instruction,
-    temperature,
-    enableChunking,
-    chunkSize,
-    enableThinking,
-    selectedPreset,
-    mirror,
-    handleLoadModel,
-  ]);
+
+      if (!engine.isLoaded(mirror)) {
+        const ok = await handleLoadModel();
+        if (!ok) return;
+      }
+
+      setIsRunning(true);
+      setOutputText('');
+      setActiveTab('result');
+
+      try {
+        const result = await engine.rewrite({
+          text: sourceText,
+          instruction,
+          temperature,
+          enableChunking,
+          chunkSize,
+          enableThinking: overrideThinking ?? enableThinking,
+          onChunkProgress: (current, total) => {
+            setChunkStatus(total > 1 ? `正在分段改写 ${current} / ${total}` : null);
+          },
+          onStatus: (status) => {
+            setPhaseStatus(status);
+          },
+          onToken: (fullText) => {
+            setOutputText(fullText);
+          },
+        });
+
+        setOutputText(result.output);
+        setMetrics(result.metrics);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setRunError('已手动停止生成（已保留当前输出内容）。');
+        } else {
+          const msg = err instanceof Error ? err.message : String(err);
+          setRunError(`脱敏改写失败：${msg}`);
+        }
+      } finally {
+        setIsRunning(false);
+        setChunkStatus(null);
+        setPhaseStatus(null);
+      }
+    },
+    [
+      isRunning,
+      sourceText,
+      instruction,
+      temperature,
+      enableChunking,
+      chunkSize,
+      enableThinking,
+      mirror,
+      handleLoadModel,
+    ],
+  );
 
   const handleStop = useCallback(async () => {
-    await managerRef.current?.abort();
+    await engineRef.current?.abort();
   }, []);
 
   const handleCopy = useCallback(async () => {
@@ -332,7 +272,7 @@ export default function App() {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // ignore clipboard errors
+      // ignore
     }
   }, [outputText]);
 
@@ -360,7 +300,7 @@ export default function App() {
                 本地 AI 智能脱敏工作台
               </h1>
               <p className="text-xs text-slate-400">
-                纯本地小模型全文改写 · 零正则规则 · 文本全程不上传任何服务器
+                Qwen3.5-0.8B 浏览器端本地全文改写 · 零正则规则 · 数据不出设备
               </p>
             </div>
           </div>
@@ -371,27 +311,18 @@ export default function App() {
               100% 浏览器端离线推理
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-800/80 px-3 py-1 text-slate-300 ring-1 ring-slate-700/70">
-              流式全文改写引擎
+              WebGPU 流式改写
             </span>
           </div>
         </header>
 
-        {/* Model Selector & Download Bar */}
+        {/* Model Status Bar */}
         <ModelControlBar
-          selectedPreset={selectedPreset}
-          onSelectModel={(id) => {
-            setSelectedModelId(id);
-            setLoadProgress((prev) =>
-              prev.stage === 'error'
-                ? { stage: 'idle', progress: 0, text: '尚未加载本地模型' }
-                : prev,
-            );
-          }}
           mirror={mirror}
           onChangeMirror={setMirror}
           loadProgress={loadProgress}
-          isCurrentModelReady={isCurrentModelReady}
-          cachedModelIds={cachedModelIds}
+          isModelReady={isModelReady}
+          isCached={isCached}
           onLoadModel={() => void handleLoadModel()}
           onCancelLoad={handleCancelLoad}
           onClearCache={() => void handleClearCache()}
@@ -399,21 +330,19 @@ export default function App() {
           disabled={isRunning}
         />
 
-        {/* Main Workspace: Left Inputs / Right Output */}
+        {/* Main Workspace */}
         <main className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          {/* LEFT: Prompt + Original Text */}
+          {/* LEFT: Inputs */}
           <div className="flex flex-col gap-4 rounded-2xl border border-slate-800/90 bg-slate-900/60 p-4 shadow-lg shadow-black/20 sm:p-5">
-            {/* Input 2: Redaction Prompt */}
+            {/* Redaction Prompt */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="redaction-prompt"
-                  className="flex items-center gap-1.5 text-sm font-medium text-slate-200"
-                >
-                  <Wand2 className="h-4 w-4 text-indigo-400" />
-                  脱敏提示词（告诉模型要脱敏什么、怎么改写）
-                </label>
-              </div>
+              <label
+                htmlFor="redaction-prompt"
+                className="flex items-center gap-1.5 text-sm font-medium text-slate-200"
+              >
+                <Wand2 className="h-4 w-4 text-indigo-400" />
+                脱敏提示词（告诉模型要脱敏什么、怎么改写）
+              </label>
 
               <div className="flex flex-wrap gap-1.5">
                 {PROMPT_PRESETS.map((preset) => (
@@ -440,7 +369,7 @@ export default function App() {
               />
             </div>
 
-            {/* Input 1: Source Text */}
+            {/* Source Text */}
             <div className="flex flex-1 flex-col space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
@@ -504,7 +433,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Collapsible Generation Settings */}
             {showSettings && (
               <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs sm:grid-cols-2">
                 <div className="space-y-1">
@@ -556,42 +484,44 @@ export default function App() {
               </div>
             )}
 
-            {/* Quick Thinking Toggle for Qwen3 / Qwen3.5 */}
-            {selectedPreset.supportsNoThink && (
-              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-indigo-500/25 bg-indigo-500/5 px-3 py-2 text-xs text-slate-300">
-                <span>
-                  <strong className="text-indigo-200">深度思考模式</strong>（Qwen3/3.5 专属：先分析敏感词再改写，小模型更准，多耗时 1~2 秒）
-                </span>
-                <input
-                  type="checkbox"
-                  checked={enableThinking}
-                  onChange={(e) => setEnableThinking(e.target.checked)}
-                  disabled={isRunning}
-                  className="ml-2 h-4 w-4 shrink-0 rounded accent-indigo-500"
-                />
-              </label>
-            )}
+            {/* Thinking Mode Toggle */}
+            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-indigo-500/25 bg-indigo-500/5 px-3 py-2 text-xs text-slate-300">
+              <span>
+                <strong className="text-indigo-200">深度思考模式</strong>（先分析敏感词再改写，更准，约多耗时 1~2 秒）
+              </span>
+              <input
+                type="checkbox"
+                checked={enableThinking}
+                onChange={(e) => setEnableThinking(e.target.checked)}
+                disabled={isRunning}
+                className="ml-2 h-4 w-4 shrink-0 rounded accent-indigo-500"
+              />
+            </label>
 
-            {/* Action Bar */}
+            {/* Primary CTA */}
             <div className="flex items-center gap-3 pt-1">
               {!isRunning ? (
                 <button
                   type="button"
                   onClick={() => void handleRunRewrite()}
-                  disabled={loadProgress.stage === 'loading' || !sourceText.trim()}
+                  disabled={
+                    loadProgress.stage === 'loading' ||
+                    !sourceText.trim() ||
+                    (capabilities !== null && !capabilities.hasWebGPU)
+                  }
                   className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-950/50 transition hover:from-indigo-500 hover:to-sky-500 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {loadProgress.stage === 'loading' ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      正在加载模型...
+                      正在载入模型...
                     </>
                   ) : (
                     <>
                       <Play className="h-4 w-4 fill-current" />
-                      {isCurrentModelReady
+                      {isModelReady
                         ? '开始本地脱敏改写'
-                        : cachedModelIds.has(selectedPreset.id)
+                        : isCached
                           ? '从本地缓存载入并开始脱敏'
                           : '下载模型并开始脱敏'}
                     </>
@@ -612,7 +542,6 @@ export default function App() {
 
           {/* RIGHT: Output & Diff */}
           <div className="flex flex-col gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/60 p-4 shadow-lg shadow-black/20 sm:p-5">
-            {/* Tabs + Copy */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
               <div className="inline-flex rounded-xl bg-slate-950 p-1 ring-1 ring-slate-800">
                 <button
@@ -680,9 +609,9 @@ export default function App() {
               outputText.trim() === sourceText.trim() && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                   <span>
-                    模型输出与原文完全一致（小模型出现了照抄现象）。建议开启深度思考或切换更大参数模型（如 Qwen2.5-1.5B / Qwen3-1.7B）。
+                    模型输出与原文一致，建议开启深度思考模式重试以提升敏感词识别率。
                   </span>
-                  {selectedPreset.supportsNoThink && !enableThinking && (
+                  {!enableThinking && (
                     <button
                       type="button"
                       onClick={() => {
@@ -697,7 +626,6 @@ export default function App() {
                 </div>
               )}
 
-            {/* Output Body */}
             <div className="flex-1">
               {activeTab === 'result' ? (
                 <div className="relative h-full">
@@ -720,33 +648,30 @@ export default function App() {
               )}
             </div>
 
-            {/* Metrics Footer */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs text-slate-400">
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="inline-flex items-center gap-1">
-                  <Gauge className="h-3.5 w-3.5 text-indigo-400" />
-                  {metrics ? (
-                    <>
-                      首字延迟{' '}
-                      <strong className="font-mono text-slate-200">
-                        {metrics.ttftMs !== null ? `${Math.round(metrics.ttftMs)}ms` : '-'}
-                      </strong>
-                      {' · '}
-                      速度{' '}
-                      <strong className="font-mono text-slate-200">
-                        {metrics.charsPerSec ? `${metrics.charsPerSec.toFixed(1)} 字/s` : '-'}
-                      </strong>
-                      {' · '}
-                      总耗时{' '}
-                      <strong className="font-mono text-slate-200">
-                        {(metrics.totalMs / 1000).toFixed(2)}s
-                      </strong>
-                    </>
-                  ) : (
-                    '等待执行本地推理'
-                  )}
-                </span>
-              </div>
+              <span className="inline-flex items-center gap-1">
+                <Gauge className="h-3.5 w-3.5 text-indigo-400" />
+                {metrics ? (
+                  <>
+                    首字延迟{' '}
+                    <strong className="font-mono text-slate-200">
+                      {metrics.ttftMs !== null ? `${Math.round(metrics.ttftMs)}ms` : '-'}
+                    </strong>
+                    {' · '}
+                    速度{' '}
+                    <strong className="font-mono text-slate-200">
+                      {metrics.charsPerSec ? `${metrics.charsPerSec.toFixed(1)} 字/s` : '-'}
+                    </strong>
+                    {' · '}
+                    总耗时{' '}
+                    <strong className="font-mono text-slate-200">
+                      {(metrics.totalMs / 1000).toFixed(2)}s
+                    </strong>
+                  </>
+                ) : (
+                  '等待执行本地推理'
+                )}
+              </span>
 
               <span className="font-mono text-[11px] text-slate-500">
                 输出：{outputText.length} 字符

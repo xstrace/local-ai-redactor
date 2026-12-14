@@ -1,22 +1,12 @@
-export type EngineKind = 'webllm' | 'transformers' | 'chrome-ai';
-
 export type MirrorMode = 'huggingface' | 'hf-mirror';
 
-export type ModelTier = 'ultra-light' | 'balanced' | 'high-quality' | 'zero-download';
-
-export interface ModelPreset {
+export interface ModelConfig {
   id: string;
   name: string;
-  engine: EngineKind;
   modelId: string;
   sizeLabel: string;
   vramLabel: string;
-  tier: ModelTier;
-  badge: string;
   description: string;
-  supportsNoThink?: boolean;
-  dtype?: 'q4' | 'q4f16' | 'q8' | 'fp16';
-  recommended?: boolean;
 }
 
 export interface LoadProgress {
@@ -44,14 +34,12 @@ export interface RewriteMetrics {
   outputChars: number;
   charsPerSec: number | null;
   chunksProcessed: number;
-  engine: EngineKind;
   modelName: string;
 }
 
 export interface HardwareCapabilities {
   hasWebGPU: boolean;
   gpuDescription: string | null;
-  chromeBuiltInAI: 'available' | 'downloadable' | 'downloading' | 'unavailable';
 }
 
 export interface PromptPreset {

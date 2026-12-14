@@ -1,4 +1,5 @@
 import type { AppConfig, MLCEngineInterface } from '@mlc-ai/web-llm';
+import { QWEN_MODEL } from '../models';
 import {
   ThinkTagStreamFilter,
   buildRewriteMessages,
@@ -7,11 +8,9 @@ import {
 import type {
   LoadProgress,
   MirrorMode,
-  ModelPreset,
   RewriteMetrics,
   RewriteOptions,
 } from '../types';
-import type { RewriteProvider } from './types';
 
 function buildAppConfig(baseConfig: AppConfig, mirror: MirrorMode): AppConfig {
   const modelList = baseConfig.model_list.map((record) => {
@@ -58,54 +57,44 @@ async function resolveSupportedModelId(
       }
     }
   } catch {
-    // keep requested model id
+    // keep default f16 variant
   }
 
   return requestedModelId;
 }
 
-export class WebLLMProvider implements RewriteProvider {
-  readonly kind = 'webllm' as const;
-
+export class WebLLMRedactorEngine {
   private worker: Worker | null = null;
   private engine: MLCEngineInterface | null = null;
-  private loadedPreset: ModelPreset | null = null;
   private loadedMirror: MirrorMode | null = null;
   private aborted = false;
   private loadSessionId = 0;
   private rejectPendingLoad: ((reason?: unknown) => void) | null = null;
 
-  isLoaded(presetId: string, mirror: MirrorMode): boolean {
-    return (
-      this.engine !== null &&
-      this.loadedPreset?.id === presetId &&
-      this.loadedMirror === mirror
-    );
+  isLoaded(mirror: MirrorMode): boolean {
+    return this.engine !== null && this.loadedMirror === mirror;
   }
 
   async cancelLoad(): Promise<void> {
     this.loadSessionId++;
     const reject = this.rejectPendingLoad;
     this.rejectPendingLoad = null;
-    // Immediately kill the worker to abort all in-flight network fetches
     this.worker?.terminate();
     this.worker = null;
     this.engine = null;
-    this.loadedPreset = null;
     this.loadedMirror = null;
-    reject?.(new DOMException('已取消模型下载', 'AbortError'));
+    reject?.(new DOMException('已取消模型加载', 'AbortError'));
   }
 
   async load(
-    preset: ModelPreset,
     mirror: MirrorMode,
     onProgress: (progress: LoadProgress) => void,
   ): Promise<void> {
-    if (this.isLoaded(preset.id, mirror)) {
+    if (this.isLoaded(mirror)) {
       onProgress({
         stage: 'ready',
         progress: 1,
-        text: `${preset.name} 已在本地缓存就绪`,
+        text: `${QWEN_MODEL.name} 已在显存就绪`,
       });
       return;
     }
@@ -114,50 +103,41 @@ export class WebLLMProvider implements RewriteProvider {
     onProgress({
       stage: 'loading',
       progress: 0.02,
-      text: `正在初始化 WebGPU 引擎并连接模型源 (${mirror === 'hf-mirror' ? 'HF-Mirror + jsDelivr' : 'HuggingFace'})...`,
+      text: `正在初始化 WebGPU 并载入 ${QWEN_MODEL.name}...`,
     });
 
     const { CreateWebWorkerMLCEngine, prebuiltAppConfig } = await import('@mlc-ai/web-llm');
     if (sessionId !== this.loadSessionId) {
-      throw new DOMException('已取消模型下载', 'AbortError');
+      throw new DOMException('已取消模型加载', 'AbortError');
     }
 
     const appConfig = buildAppConfig(prebuiltAppConfig, mirror);
-    const resolvedModelId = await resolveSupportedModelId(preset.modelId, appConfig);
-    const hasModel = appConfig.model_list.some((m) => m.model_id === resolvedModelId);
-    if (!hasModel) {
-      throw new Error(`WebLLM 预置列表中未找到模型 ${resolvedModelId}`);
-    }
+    const resolvedModelId = await resolveSupportedModelId(QWEN_MODEL.modelId, appConfig);
 
     const cancelPromise = new Promise<never>((_, reject) => {
       this.rejectPendingLoad = reject;
     });
 
     const loadWork = (async () => {
-      // Recreate worker cleanly when switching mirrors or on first load
-      if (!this.worker || this.loadedMirror !== mirror) {
-        await this.dispose();
-        if (sessionId !== this.loadSessionId) {
-          throw new DOMException('已取消模型下载', 'AbortError');
-        }
-        this.worker = new Worker(
-          new URL('../../worker/webllm.worker.ts', import.meta.url),
-          { type: 'module' },
-        );
-        this.engine = await CreateWebWorkerMLCEngine(this.worker, resolvedModelId, {
-          appConfig,
-          initProgressCallback: (report) => {
-            if (sessionId !== this.loadSessionId) return;
-            onProgress({
-              stage: report.progress >= 1 ? 'ready' : 'loading',
-              progress: Math.min(1, Math.max(0, report.progress)),
-              text: report.text || `正在加载 ${preset.name}...`,
-            });
-          },
-        });
-      } else if (this.engine) {
-        await this.engine.reload(resolvedModelId);
+      await this.dispose();
+      if (sessionId !== this.loadSessionId) {
+        throw new DOMException('已取消模型加载', 'AbortError');
       }
+      this.worker = new Worker(
+        new URL('../../worker/webllm.worker.ts', import.meta.url),
+        { type: 'module' },
+      );
+      this.engine = await CreateWebWorkerMLCEngine(this.worker, resolvedModelId, {
+        appConfig,
+        initProgressCallback: (report) => {
+          if (sessionId !== this.loadSessionId) return;
+          onProgress({
+            stage: report.progress >= 1 ? 'ready' : 'loading',
+            progress: Math.min(1, Math.max(0, report.progress)),
+            text: report.text || `正在载入 ${QWEN_MODEL.name}...`,
+          });
+        },
+      });
     })();
 
     try {
@@ -167,23 +147,22 @@ export class WebLLMProvider implements RewriteProvider {
     }
 
     if (sessionId !== this.loadSessionId) {
-      throw new DOMException('已取消模型下载', 'AbortError');
+      throw new DOMException('已取消模型加载', 'AbortError');
     }
 
-    this.loadedPreset = preset;
     this.loadedMirror = mirror;
     onProgress({
       stage: 'ready',
       progress: 1,
-      text: `${preset.name} 已加载就绪 (WebGPU)`,
+      text: `${QWEN_MODEL.name} 已就绪 (WebGPU)`,
     });
   }
 
   async rewrite(
     options: RewriteOptions,
   ): Promise<{ output: string; metrics: RewriteMetrics }> {
-    if (!this.engine || !this.loadedPreset) {
-      throw new Error('本地模型尚未加载，请先点击“加载模型”');
+    if (!this.engine) {
+      throw new Error('模型尚未载入，请先载入模型');
     }
 
     this.aborted = false;
@@ -205,12 +184,9 @@ export class WebLLMProvider implements RewriteProvider {
       const chunk = chunks[i];
       const messages = buildRewriteMessages(chunk.content, options.instruction);
 
-      // Reset KV cache between chunks so long documents stay fast & clean
       await this.engine.resetChat();
 
-      const useThinking =
-        Boolean(this.loadedPreset.supportsNoThink) && Boolean(options.enableThinking);
-
+      const useThinking = Boolean(options.enableThinking);
       const stream = await this.engine.chat.completions.create({
         messages,
         temperature: options.temperature ?? 0.1,
@@ -223,10 +199,9 @@ export class WebLLMProvider implements RewriteProvider {
           ),
         ),
         stream: true,
-        ...(this.loadedPreset.supportsNoThink
-          ? { extra_body: { enable_thinking: useThinking } }
-          : {}),
+        extra_body: { enable_thinking: useThinking },
       });
+
       const filter = new ThinkTagStreamFilter();
       let chunkOutput = '';
 
@@ -279,8 +254,7 @@ export class WebLLMProvider implements RewriteProvider {
         outputChars: accumulatedOutput.length,
         charsPerSec: accumulatedOutput.length / genSeconds,
         chunksProcessed: chunks.length,
-        engine: 'webllm',
-        modelName: this.loadedPreset.name,
+        modelName: QWEN_MODEL.name,
       },
     };
   }
@@ -290,7 +264,7 @@ export class WebLLMProvider implements RewriteProvider {
     try {
       await this.engine?.interruptGenerate();
     } catch {
-      // ignore interruption race
+      // ignore
     }
   }
 
@@ -299,12 +273,11 @@ export class WebLLMProvider implements RewriteProvider {
     try {
       await this.engine?.unload();
     } catch {
-      // ignore unload error
+      // ignore
     }
     this.worker?.terminate();
     this.worker = null;
     this.engine = null;
-    this.loadedPreset = null;
     this.loadedMirror = null;
   }
 }
